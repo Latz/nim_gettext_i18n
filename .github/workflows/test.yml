@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NIM_VERSION: 2.2.8
+      NIM_SHA256: eed763d0f8ed849781198fe18730638eb520e5ada81d8bc916f8d3c1b256dd6e
+    steps:
+      - uses: actions/checkout@v5
+      # The official archive also contains the compiler sources that makepot needs.
+      - name: Install Nim
+        run: |
+          archive="nim-$NIM_VERSION-linux_x64.tar.xz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://nim-lang.org/download/$archive"
+          echo "$NIM_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nim-$NIM_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Run the tests
+        run: nimble test
+      - name: Build the tool and extract the strings of the library
+        run: |
+          nimble build
+          ./i18n_tool makepot src/i18n library.pot
+          grep -q 'msgid "January"' library.pot
