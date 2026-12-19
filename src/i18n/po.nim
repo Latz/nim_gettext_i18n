@@ -297,7 +297,7 @@ proc frequentForms(header: string): set[uint8] =
   ## such as the form for exactly 1, may do without the number: "one file".
   let rule = pluralRule(header)
   var countsPerForm: CountTable[int]
-  for count in 0 .. 200: countsPerForm.inc rule(count)
+  for count in 0 .. 200: countsPerForm.inc rule.form(count)
   for formIndex, counts in countsPerForm:
     if counts >= 5 and formIndex in 0 .. 255: result.incl uint8(formIndex)
 

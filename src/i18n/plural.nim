@@ -2,13 +2,27 @@
 ## The expression comes from a file, so it is interpreted, never executed.
 ##
 ## The parser works by recursive descent: every precedence level is one call of
-## `level`. The result is a tree of closures that can be applied to any count
-## without parsing again.
+## `level`. The result is a tree that can be applied to any count without parsing
+## again. It is plain data and no closures, because ORC must not share closures
+## between threads.
 import std/[strutils, parseutils]
 
 type
-  PluralRule* = proc (count: int): int {.closure.}
-    ## Maps a count to the index of the plural form to use, starting at 0.
+  Operation = enum
+    ## The binary operators are written as in C.
+    Constant, Count, Not, Choose,
+    Or = "||", And = "&&", Equal = "==", Unequal = "!=",
+    LessEqual = "<=", GreaterEqual = ">=", Less = "<", Greater = ">",
+    Add = "+", Subtract = "-", Multiply = "*", Divide = "/", Modulo = "%"
+
+  Node = object
+    operation: Operation
+    value: int   ## only for `Constant`
+    operands: array[3, int]   ## indexes of the operands in `PluralRule.nodes`
+
+  PluralRule* = object
+    ## Maps a count to the index of the plural form to use, see `form`.
+    nodes: seq[Node]   ## operands come before their operator, so the root is last
 
 const
   # Limits for input from untrusted files.
@@ -16,9 +30,9 @@ const
   MaxNestingDepth = 100
   # Loosest binding first. Within a level, `<=` must come before `<`, because the
   # first operator that matches the input is taken.
-  OperatorsByPrecedence = [@["||"], @["&&"], @["==", "!="], @["<=", ">=", "<", ">"],
-                           @["+", "-"], @["*", "/", "%"]]
-
+  OperatorsByPrecedence = [@[Or], @[And], @[Equal, Unequal],
+                           @[LessEqual, GreaterEqual, Less, Greater],
+                           @[Add, Subtract], @[Multiply, Divide, Modulo]]
   # Rules for catalogs without a usable header, with the forms in the order of
   # the GNU gettext manual, or of CLDR for languages that the manual does not list. A
   # locale with region comes before its language. Everything else is English.
@@ -43,6 +57,7 @@ const
 type Parser = object
   source: string   ## the expression to parse
   position, nestingDepth: int   ## next character to read; open `unary` calls
+  rule: PluralRule   ## the nodes found so far
 
 proc accept(parser: var Parser, token: string): bool =
   ## Skips whitespace and consumes `token` if it comes next.
@@ -53,66 +68,65 @@ proc accept(parser: var Parser, token: string): bool =
 
 # Forward declaration: `unary` needs it for parentheses, and `ternary` in turn
 # reaches `unary` through `level`.
-proc ternary(parser: var Parser): PluralRule
+proc ternary(parser: var Parser): int
 
-# The next four procs build the closures of the tree. Truth values are numbers as
-# in C: 0 is false, everything else is true.
-proc constant(value: int): PluralRule =
-  ## Rule that always yields `value`.
-  result = proc (count: int): int = value
+proc add(parser: var Parser, operation: Operation, operands = [0, 0, 0], value = 0): int =
+  ## Appends a node and returns its index, like all parsing procs below.
+  parser.rule.nodes.add Node(operation: operation, operands: operands, value: value)
+  parser.rule.nodes.high
 
-proc negate(operand: PluralRule): PluralRule =
-  ## Rule for `!operand`.
-  result = proc (count: int): int = ord(operand(count) == 0)
+proc evaluate(rule: PluralRule, nodeIndex, count: int): int =
+  ## Value of one node. Truth values are numbers as in C: 0 is false, everything
+  ## else is true. Comparisons yield 0 or 1.
+  template operand(number: int): int = rule.evaluate(rule.nodes[nodeIndex].operands[number], count)
+  let operation = rule.nodes[nodeIndex].operation
+  case operation
+  of Constant: rule.nodes[nodeIndex].value
+  of Count: count
+  of Not: ord(operand(0) == 0)
+  of Choose: (if operand(0) != 0: operand(1) else: operand(2))
+  # Short circuit: Nim's `or` and `and` skip the right side like C does.
+  of Or: ord(operand(0) != 0 or operand(1) != 0)
+  of And: ord(operand(0) != 0 and operand(1) != 0)
+  else:
+    # All other operators need both values.
+    let left = operand(0)
+    let right = operand(1)
+    case operation
+    of Equal: ord(left == right)
+    of Unequal: ord(left != right)
+    of LessEqual: ord(left <= right)
+    of GreaterEqual: ord(left >= right)
+    of Less: ord(left < right)
+    of Greater: ord(left > right)
+    of Add: left +% right   # wrapping: a hostile file must not raise OverflowDefect
+    of Subtract: left -% right
+    of Multiply: left *% right
+    # Dividing by zero yields 0 instead of raising, and `low(int) div -1`
+    # overflows, hence the special case for -1.
+    of Divide: (if right == 0: 0 elif right == -1: 0 -% left else: left div right)
+    else: (if right == 0 or right == -1: 0 else: left mod right)
 
-proc choose(condition, whenTrue, whenFalse: PluralRule): PluralRule =
-  ## Rule for `condition ? whenTrue : whenFalse`.
-  result = proc (count: int): int =
-    if condition(count) != 0: whenTrue(count) else: whenFalse(count)
+proc form*(rule: PluralRule, count: int): int =
+  ## Index of the plural form for `count`, starting at 0. The rule comes from a file,
+  ## so the index can be negative or too high.
+  if rule.nodes.len > 0: result = rule.evaluate(rule.nodes.high, count)
 
-proc binary(operator: string, leftRule, rightRule: PluralRule): PluralRule =
-  ## Rule for `left operator right`. As in C, comparisons yield 0 or 1 and
-  ## `||` and `&&` evaluate the right side only if needed.
-  ## Dividing by zero yields 0 instead of raising.
-  result = proc (count: int): int =
-    # The left side is always needed.
-    let left = leftRule(count)
-    case operator
-    # Short circuit: Nim's `or` and `and` skip the right side like C does.
-    of "||": ord(left != 0 or rightRule(count) != 0)
-    of "&&": ord(left != 0 and rightRule(count) != 0)
-    else:
-      # All other operators need both values.
-      let right = rightRule(count)
-      case operator
-      of "==": ord(left == right)
-      of "!=": ord(left != right)
-      of "<=": ord(left <= right)
-      of ">=": ord(left >= right)
-      of "<": ord(left < right)
-      of ">": ord(left > right)
-      of "+": left +% right   # wrapping: a hostile file must not raise OverflowDefect
-      of "-": left -% right
-      of "*": left *% right
-      # `low(int) div -1` overflows, hence the special case for -1.
-      of "/": (if right == 0: 0 elif right == -1: 0 -% left else: left div right)
-      else: (if right == 0 or right == -1: 0 else: left mod right)
-
-proc unary(parser: var Parser): PluralRule =
+proc unary(parser: var Parser): int =
   ## Parses `!x`, a parenthesised expression, `n` or a number.
   inc parser.nestingDepth
   # Every nesting goes through `unary`, so this one check protects the stack.
   if parser.nestingDepth > MaxNestingDepth: raise newException(ValueError, "expression too deep")
   # Negation applies to the next operand only.
   if parser.accept("!"):
-    result = negate(parser.unary())
+    result = parser.add(Not, [parser.unary(), 0, 0])
   # Parentheses start a whole new expression.
   elif parser.accept("("):
     result = parser.ternary()
     if not parser.accept(")"): raise newException(ValueError, "missing )")
   # The variable: the count to be translated.
   elif parser.accept("n"):
-    result = proc (count: int): int = count
+    result = parser.add(Count)
   else:
     # What remains can only be a number.
     var number: int
@@ -120,10 +134,10 @@ proc unary(parser: var Parser): PluralRule =
     let consumedCharacters = parser.source.parseInt(number, parser.position)
     if consumedCharacters <= 0: raise newException(ValueError, "unexpected input")
     parser.position += consumedCharacters
-    result = constant(number)
+    result = parser.add(Constant, value = number)
   dec parser.nestingDepth
 
-proc level(parser: var Parser, precedence: int): PluralRule =
+proc level(parser: var Parser, precedence: int): int =
   ## Parses left-associative operators of the given and all tighter binding
   ## precedences; 0 binds loosest.
   # Past the tightest operators there are only single operands.
@@ -136,19 +150,19 @@ proc level(parser: var Parser, precedence: int): PluralRule =
     foundOperator = false
     # Look for any operator of this level; stop when none of them follows.
     for operator in OperatorsByPrecedence[precedence]:
-      if parser.accept(operator):
-        result = binary(operator, result, parser.level(precedence + 1))
+      if parser.accept($operator):
+        result = parser.add(operator, [result, parser.level(precedence + 1), 0])
         foundOperator = true
         break
 
-proc ternary(parser: var Parser): PluralRule =
+proc ternary(parser: var Parser): int =
   ## Parses a complete expression, including a right-associative `?:`.
   result = parser.level(0)
   if parser.accept("?"):
     # Both branches may contain further conditions: `a ? b : c ? d : e`.
     let whenTrue = parser.ternary()
     if not parser.accept(":"): raise newException(ValueError, "missing :")
-    result = choose(result, whenTrue, parser.ternary())
+    result = parser.add(Choose, [result, whenTrue, parser.ternary()])
 
 proc parsePluralExpression*(expression: string): PluralRule =
   ## Raises `ValueError` on anything that is not a valid plural expression.
@@ -156,10 +170,11 @@ proc parsePluralExpression*(expression: string): PluralRule =
   if expression.len > MaxExpressionLength: raise newException(ValueError, "expression too long")
   # The header usually ends with a semicolon that is not part of the expression.
   var parser = Parser(source: expression.strip(chars = Whitespace + {';'}))
-  result = parser.ternary()
+  discard parser.ternary()   # the root is the last node
   parser.position += parser.source.skipWhitespace(parser.position)
   # Leftover input means that the expression was only understood in part.
   if parser.position != parser.source.len: raise newException(ValueError, "trailing input")
+  parser.rule
 
 proc expressionFor(locale: string): string =
   ## Plural expression for `locale`, or the English one for unknown languages.

@@ -13,21 +13,51 @@
 ## A text domain is a named set of translations, for example one per library.
 ## Short forms belong to the domain of `useDomain`, otherwise to `default`.
 ##
-## shortcut: all state is global and not thread-safe; move it into a context
-## object (or threadvar) when parallel requests need different languages.
+## With `-d:useMalloc` all functions can be called from any thread. Threads share the
+## translations and the locale of `setLocale`; `switchToLocale` affects only the
+## thread that calls it. Without `-d:useMalloc`, or with `--mm:refc`, the compiler
+## rejects calls from threads as "not GC-safe".
 import std/[os, tables, sets, strutils]
 import i18n/[mo, plural]
 when defined(windows):
   import std/widestrs
 
+# The allocator of Nim crashes when memory of a thread that has ended is freed, and any
+# thread can load a catalog. So only `useMalloc` is safe. With `refc` every thread has
+# its own heap.
+const CanShareState = compileOption("threads") and defined(useMalloc) and
+  (defined(gcOrc) or defined(gcArc) or defined(gcAtomicArc))
+
+when CanShareState:
+  import std/rlocks
+
+  # Protects all global variables below. Reentrant, because public functions call
+  # each other.
+  # shortcut: one lock for everything, also while a file is read; use a read-write
+  # lock if many threads translate all the time.
+  var stateLock: RLock
+  initRLock stateLock
+
+  template locked(body: untyped) =
+    ## Runs `body` while no other thread uses the state. No reference to a catalog may
+    ## leave it, as reference counts are not atomic.
+    {.cast(gcsafe).}:
+      withRLock stateLock: body
+else:
+  template locked(body: untyped) =
+    ## Without the cast to `gcsafe` the compiler keeps threads out.
+    body
+
+# The references are `acyclic`, because ORC keeps a list per thread of everything that
+# could be part of a cycle.
 type
-  Catalog = ref object
+  Catalog {.acyclic.} = ref object
     ## Content of one `.mo` file. A ref, so that several domains and locales can
     ## share it.
     data: MoData
     rule: PluralRule
 
-  EmbeddedCatalog = ref object
+  EmbeddedCatalog {.acyclic.} = ref object
     ## A `.mo` file inside the program. It is parsed when it is first needed.
     content: string
     parsed: bool
@@ -46,10 +76,12 @@ var
   attemptedLoads: HashSet[(string, string)]                # just-in-time load done
   errorByPath: OrderedTable[string, string]               # damaged files: path -> message
   currentLocale = ""          # base locale, empty until it is detected
-  localeStack: seq[string]    # locales of `switchToLocale`, the last one is active
   fallbackLocales: seq[string]       # set with `setFallbackLocales`
   candidates: seq[string]            # locales to search, see `updateCandidates`
-  candidatesValid = false            # false after every change of the locale
+  candidatesLocale = ""              # locale that `candidates` belongs to
+
+# Locales of `switchToLocale`, the last one is active. Every thread has its own.
+var localeStack {.threadvar.}: seq[string]
 
 # -- locale --------------------------------------------------------------
 
@@ -90,38 +122,37 @@ proc getLocale*(): string =
   ## The active locale: the one switched to last, otherwise the base locale.
   # A temporary locale hides the base locale.
   if localeStack.len > 0: return localeStack[^1]
-  # Detect only once, as this is called for every translation.
-  if currentLocale.len == 0: currentLocale = determineLocale()
-  currentLocale
+  locked:
+    # Detect only once.
+    if currentLocale.len == 0: currentLocale = determineLocale()
+    result = currentLocale
 
 proc setLocale*(locale: string) =
-  ## Sets the base locale; an empty string means "detect again".
-  currentLocale = sanitizeLocale(locale)
-  candidatesValid = false
+  ## Sets the base locale of all threads; an empty string means "detect again".
+  locked: currentLocale = sanitizeLocale(locale)
 
 proc switchToLocale*(locale: string): bool =
-  ## Switches temporarily until `restorePreviousLocale` or `restoreCurrentLocale`.
+  ## Switches this thread until `restorePreviousLocale` or `restoreCurrentLocale`.
   ## Returns false if `locale` is empty or already active.
   let newLocale = sanitizeLocale(locale)
   # No entry on the stack for a switch without effect, so the caller must not
   # restore it either.
   if newLocale.len == 0 or newLocale == getLocale(): return false
   localeStack.add newLocale
-  candidatesValid = false
   true
 
 proc restorePreviousLocale*(): bool =
   ## Undoes the last `switchToLocale`. Returns false if there was none.
   if localeStack.len == 0: return false
   discard localeStack.pop()
-  candidatesValid = false
+  # Free the memory, nobody does it when the thread ends.
+  if localeStack.len == 0: localeStack = @[]
   true
 
 proc restoreCurrentLocale*(): bool =
   ## Undoes all `switchToLocale` calls. Returns false if there were none.
   result = localeStack.len > 0
-  localeStack.setLen 0
-  candidatesValid = false
+  localeStack = @[]
 
 proc languageOf(locale: string): string =
   ## The language without region: `de` for `de_AT`.
@@ -131,15 +162,18 @@ proc setFallbackLocales*(locales: varargs[string]) =
   ## Locales to use when a text is missing in the active one. They only apply
   ## within the same language: with `de_DE`, a user with `de_AT` sees German, but
   ## a user with `fr_FR` still sees the original texts.
-  fallbackLocales.setLen 0
-  for locale in locales: fallbackLocales.add sanitizeLocale(locale)
-  candidatesValid = false
+  locked:
+    fallbackLocales.setLen 0
+    for locale in locales: fallbackLocales.add sanitizeLocale(locale)
+    candidatesLocale = ""   # compute the candidates again
 
 proc updateCandidates() =
   ## Sets `candidates` to all locales to search, best first. For `de_AT` these are
   ## `de_AT`, `de` and the fallback locales for German.
-  # Called for every translation, so do the work only after a change.
-  if candidatesValid: return
+  # Called for every translation, so do the work only for another locale. Compare in
+  # place, because `getLocale` would copy the name.
+  if candidatesLocale.len > 0 and candidatesLocale ==
+      (if localeStack.len > 0: localeStack[^1] else: currentLocale): return
   let locale = getLocale()
   candidates.setLen 0
   # Drop one part after the other: `de_DE_formal`, `de_DE`, `de`.
@@ -150,10 +184,10 @@ proc updateCandidates() =
   for fallback in fallbackLocales:
     if languageOf(fallback) == languageOf(locale) and fallback notin candidates:
       candidates.add fallback
-  candidatesValid = true
+  candidatesLocale = locale
 
 proc isLocaleSwitched*(): bool =
-  ## Whether a `switchToLocale` is still in effect.
+  ## Whether a `switchToLocale` of this thread is still in effect.
   localeStack.len > 0
 
 # -- text domains --------------------------------------------------------
@@ -183,21 +217,22 @@ proc readCatalog(path, locale: string): Catalog =
 proc loadErrors*(): OrderedTable[string, string] =
   ## Path and message of every file that exists but could not be loaded. The path
   ## of a catalog from `embedCatalog` is `embedded:domain-locale`.
-  errorByPath
+  locked: result = errorByPath
 
 proc loadTextDomain*(domain, moFilePath: string, locale = ""): bool =
   ## Adds `moFilePath` to the domain. Where files overlap, the first one wins;
   ## the file of `registerTextDomain` always comes first.
-  # Without an explicit locale the file belongs to the active one.
-  let targetLocale = if locale.len > 0: sanitizeLocale(locale) else: getLocale()
-  # Read first, so that a failure changes nothing.
-  let catalog = readCatalog(moFilePath, targetLocale)
-  if catalog == nil: return false
-  let localeAndDomain = (targetLocale, domain)
-  # Loading the same file twice has no effect.
-  if catalog notin loadedCatalogs.getOrDefault(localeAndDomain):
-    loadedCatalogs.mgetOrPut(localeAndDomain, @[]).add catalog
-  true
+  locked:
+    # Without an explicit locale the file belongs to the active one.
+    let targetLocale = if locale.len > 0: sanitizeLocale(locale) else: getLocale()
+    # Read first, so that a failure changes nothing.
+    let catalog = readCatalog(moFilePath, targetLocale)
+    if catalog == nil: return false
+    let localeAndDomain = (targetLocale, domain)
+    # Loading the same file twice has no effect.
+    if catalog notin loadedCatalogs.getOrDefault(localeAndDomain):
+      loadedCatalogs.mgetOrPut(localeAndDomain, @[]).add catalog
+    result = true
 
 proc forgetAttempts(domain: string) =
   ## Lets the registered file of `domain` be loaded again just in time.
@@ -209,8 +244,9 @@ proc forgetAttempts(domain: string) =
 
 proc registerTextDomain*(domain, directory: string) =
   ## Load `directory/domain-locale.mo` (`directory/locale.mo` for "default") on first use.
-  directoryByDomain[domain] = directory
-  forgetAttempts domain
+  locked:
+    directoryByDomain[domain] = directory
+    forgetAttempts domain
 
 proc embedCatalog*(domain, locale, moData: string) =
   ## Adds a `.mo` file that is part of the program. Files on disk win over it, so
@@ -220,18 +256,20 @@ proc embedCatalog*(domain, locale, moData: string) =
   ## .. code-block:: nim
   ##   const German = staticRead("../lang/app-de_DE.mo")
   ##   embedCatalog("app", "de_DE", German)
-  let localeAndDomain = (sanitizeLocale(locale), domain)
-  # Embedding the same content twice has no effect.
-  for embedded in embeddedCatalogs.getOrDefault(localeAndDomain):
-    if embedded.content == moData: return
-  embeddedCatalogs.mgetOrPut(localeAndDomain, @[]).add EmbeddedCatalog(content: moData)
+  locked:
+    let localeAndDomain = (sanitizeLocale(locale), domain)
+    # Embedding the same content twice has no effect.
+    for embedded in embeddedCatalogs.getOrDefault(localeAndDomain):
+      if embedded.content == moData: return
+    embeddedCatalogs.mgetOrPut(localeAndDomain, @[]).add EmbeddedCatalog(content: moData)
 
 proc initI18n*(domain: string, locale = "", directory = "") =
   ## Prepares `domain`: its translations are `directory/domain-locale.mo`, by default
   ## in `lang` next to the program. Call it once for every domain.
   ## An empty `locale` keeps the active one, which is detected if none was set.
-  registerTextDomain(domain, if directory.len > 0: directory else: getAppDir() / "lang")
-  if locale.len > 0: setLocale locale
+  locked:
+    registerTextDomain(domain, if directory.len > 0: directory else: getAppDir() / "lang")
+    if locale.len > 0: setLocale locale
 
 proc parseEmbedded(embedded: EmbeddedCatalog, locale, domain: string) =
   ## Parses an embedded catalog on first use; a damaged one is reported once.
@@ -274,51 +312,54 @@ iterator files(domain: string): Catalog =
 proc isTextDomainLoaded*(domain = "default"): bool =
   ## Whether a file is loaded for the active locale or one of its fallbacks.
   ## Does not load one itself.
-  updateCandidates()
-  for locale in candidates:
-    if loadedCatalogs.getOrDefault((locale, domain)).len > 0: return true
-    for embedded in embeddedCatalogs.getOrDefault((locale, domain)):
-      if embedded.catalog != nil: return true
+  locked:
+    updateCandidates()
+    for locale in candidates:
+      if loadedCatalogs.getOrDefault((locale, domain)).len > 0: return true
+      for embedded in embeddedCatalogs.getOrDefault((locale, domain)):
+        if embedded.catalog != nil: return true
 
 proc unloadTextDomain*(domain = "default", reloadable = false): bool =
   ## Removes the translations of `domain` in all languages. Returns whether there
   ## were any. Unless `reloadable`, the domain is also unregistered and its embedded
   ## catalogs are removed, so it is not loaded again just in time.
-  # Collect first: a table must not change while it is being iterated.
-  var matchingKeys: seq[(string, string)]
-  for localeAndDomain in loadedCatalogs.keys:
-    if localeAndDomain[1] == domain:
-      matchingKeys.add localeAndDomain
-      result = true
-  for localeAndDomain in matchingKeys:
-    # Also forget the content of the files, so that changes on disk are seen
-    # when they are loaded again.
-    for catalog in loadedCatalogs[localeAndDomain]:
-      # The table is indexed by path, so search for the catalog.
-      var cachedFiles: seq[(string, string)]
-      for file, cachedCatalog in catalogByFile:
-        if cachedCatalog == catalog: cachedFiles.add file
-      for file in cachedFiles: catalogByFile.del file   # re-read from disk next time
-    loadedCatalogs.del localeAndDomain
-  matchingKeys.setLen 0
-  for localeAndDomain, embeddedList in embeddedCatalogs:
-    if localeAndDomain[1] == domain:
-      matchingKeys.add localeAndDomain
-      for embedded in embeddedList:
-        if embedded.catalog != nil: result = true
-        embedded.catalog = nil
-        embedded.parsed = false
-  if not reloadable:
-    for localeAndDomain in matchingKeys: embeddedCatalogs.del localeAndDomain
-  forgetAttempts domain
-  if not reloadable: directoryByDomain.del domain
+  locked:
+    # Collect first: a table must not change while it is being iterated.
+    var matchingKeys: seq[(string, string)]
+    for localeAndDomain in loadedCatalogs.keys:
+      if localeAndDomain[1] == domain:
+        matchingKeys.add localeAndDomain
+        result = true
+    for localeAndDomain in matchingKeys:
+      # Also forget the content of the files, so that changes on disk are seen
+      # when they are loaded again.
+      for catalog in loadedCatalogs[localeAndDomain]:
+        # The table is indexed by path, so search for the catalog.
+        var cachedFiles: seq[(string, string)]
+        for file, cachedCatalog in catalogByFile:
+          if cachedCatalog == catalog: cachedFiles.add file
+        for file in cachedFiles: catalogByFile.del file   # re-read from disk next time
+      loadedCatalogs.del localeAndDomain
+    matchingKeys.setLen 0
+    for localeAndDomain, embeddedList in embeddedCatalogs:
+      if localeAndDomain[1] == domain:
+        matchingKeys.add localeAndDomain
+        for embedded in embeddedList:
+          if embedded.catalog != nil: result = true
+          embedded.catalog = nil
+          embedded.parsed = false
+    if not reloadable:
+      for localeAndDomain in matchingKeys: embeddedCatalogs.del localeAndDomain
+    forgetAttempts domain
+    if not reloadable: directoryByDomain.del domain
 
 proc translationHeaders*(domain = "default"): OrderedTable[string, string] =
   ## Headers of all files of `domain`; the first file wins.
-  for catalog in files(domain):
-    for headerName, headerValue in catalog.data.headers:
-      # Adds the header only if no earlier file has set it.
-      discard result.hasKeyOrPut(headerName, headerValue)
+  locked:
+    for catalog in files(domain):
+      for headerName, headerValue in catalog.data.headers:
+        # Adds the header only if no earlier file has set it.
+        discard result.hasKeyOrPut(headerName, headerValue)
 
 proc availableLanguages*(directory: string): seq[string] =
   ## Locales with a `.mo` file in `directory`. Skips the additional files of
@@ -361,8 +402,6 @@ proc pluralForm(forms: string, formIndex: int): string =
 proc fill(text: string, args: openArray[string]): string =
   ## Replaces `$1`, `$2` ... and `$#` (the next argument), and `$$` by `$`. Anything
   ## else stays as it is: a mistake in a translation must not crash the program.
-  ## Without arguments the text is not changed at all.
-  if args.len == 0: return text
   # One allocation is enough unless an argument is used several times.
   var capacity = text.len
   for arg in args: capacity += arg.len
@@ -395,22 +434,31 @@ proc fill(text: string, args: openArray[string]): string =
     if argumentIndex in 0 ..< args.len: result.add args[argumentIndex]
     else: result.add text[start ..< position]
 
-proc translate(domain, context, msgid: string, args: openArray[string]): string =
-  ## Common part of all functions without plural.
+proc findText(domain, context, msgid: string): string =
+  ## Translation or original. Must be called within `locked`.
   let match = lookup(msgid, context, domain)
   # A text may be used with and without plural; without it the first form is the
   # singular.
-  fill(if match.catalog == nil: msgid else: pluralForm(match.translation, 0), args)
+  if match.catalog == nil: msgid else: pluralForm(match.translation, 0)
+
+proc findPlural(domain, context, singular, plural: string, count: int): string =
+  ## Form that fits `count`. Must be called within `locked`.
+  let match = lookup(singular, context, domain)
+  # The texts in the source are English, so the English rule applies.
+  if match.catalog == nil: (if count == 1: singular else: plural)
+  # Every file has its own rule, so use the one that belongs to the match.
+  else: pluralForm(match.translation, match.catalog.rule.form(count))
+
+proc translate(domain, context, msgid: string, args: openArray[string]): string =
+  ## Common part of all functions without plural.
+  locked: result = findText(domain, context, msgid)
+  if args.len > 0: result = fill(result, args)
 
 proc translatePlural(domain, context, singular, plural: string, count: int,
                      args: openArray[string]): string =
   ## Common part of all functions with plural.
-  let match = lookup(singular, context, domain)
-  if match.catalog == nil:
-    # The texts in the source are English, so the English rule applies.
-    return fill(if count == 1: singular else: plural, args)
-  # Every file has its own rule, so use the one that belongs to the match.
-  fill(pluralForm(match.translation, match.catalog.rule(count)), args)
+  locked: result = findPlural(domain, context, singular, plural, count)
+  if args.len > 0: result = fill(result, args)
 
 # All functions return the original text if there is no translation, and insert
 # `args` for `$1`, `$2` ... or `$#`.
@@ -491,7 +539,7 @@ proc trNooped*(noopPlural: NoopPlural, count: int, args: varargs[string, `$`]): 
 
 proc hasTranslation*(domain, msgid: string, ctx = ""): bool =
   ## Whether `msgid` has a translation in the active locale or its fallbacks.
-  lookup(msgid, ctx, domain).catalog != nil
+  locked: result = lookup(msgid, ctx, domain).catalog != nil
 
 proc hasTranslation*(msgid: string): bool =
   ## Short form of `hasTranslation(domain, msgid)`.

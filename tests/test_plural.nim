@@ -4,7 +4,7 @@ import i18n/plural
 proc forms(header: string, numbers: openArray[int]): seq[int] =
   ## Plural form that the rule in `header` selects for each number.
   let rule = pluralRule(header)
-  for number in numbers: result.add rule(number)
+  for number in numbers: result.add rule.form(number)
 
 # Headers as used by real translations, with counts at the edges of each form.
 test "real formulas":
@@ -37,13 +37,13 @@ test "broken or hostile input falls back":
     for repetition in 1 .. 500: deeplyNested.add '('
     discard parsePluralExpression(deeplyNested)
   # Division by zero must not stop the program.
-  check parsePluralExpression("n/0 + n%0")(5) == 0
+  check parsePluralExpression("n/0 + n%0").form(5) == 0
 
 test "rules by locale":
   proc forms(locale: string, counts: varargs[int]): seq[int] =
     ## Form for every count when a file has no plural rule.
     let rule = pluralRule("", locale)
-    for count in counts: result.add rule(count)
+    for count in counts: result.add rule.form(count)
   check forms("de_DE", 0, 1, 2) == @[1, 0, 1]
   check forms("fr_FR", 0, 1, 2) == @[0, 0, 1]
   # Brazil differs from Portugal, also with an addition.
@@ -59,6 +59,6 @@ test "rules by locale":
   for locale in ["xx_YY", "", "_"]: check forms(locale, 0, 1, 2) == @[1, 0, 1]
 
 test "the header of the file comes before the locale":
-  check pluralRule("nplurals=2; plural=n != 1;", "ja")(5) == 1
+  check pluralRule("nplurals=2; plural=n != 1;", "ja").form(5) == 1
   # The template of makepot has no usable rule.
-  check pluralRule("nplurals=INTEGER; plural=EXPRESSION;", "ru_RU")(5) == 2
+  check pluralRule("nplurals=INTEGER; plural=EXPRESSION;", "ru_RU").form(5) == 2

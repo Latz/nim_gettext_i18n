@@ -32,6 +32,7 @@ echo trPlural("app", "$1 file", "$1 files", 3, 3)         # -> 3 Dateien
 - [Text domains and files](#text-domains-and-files)
 - [Choosing the language](#choosing-the-language)
 - [Names, numbers and dates](#names-numbers-and-dates)
+- [Threads](#threads)
 - [The command line tool](#the-command-line-tool)
 - [Troubleshooting](#troubleshooting)
 - [Coming from WordPress](#coming-from-wordpress)
@@ -431,6 +432,38 @@ the context `decline months names: on or off` as `on`.
 - `listItemSeparator()`: the text between list items, `", "` in English
 - `wordCountType()`: whether a language counts words or characters
 
+## Threads
+
+All functions can be called from any thread if the program is compiled with
+`-d:useMalloc`. Put this into the `config.nims` of your program:
+
+```
+switch("define", "useMalloc")
+```
+
+Without it the compiler rejects such calls with "not GC-safe". The reason is the
+default allocator of Nim: it can crash when memory of a thread that has ended is freed.
+The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does not.
+On Windows use a current Nim for threads: with 2.0.0, programs with threads rarely crash
+when they end, even without this library.
+
+Threads share the translations and the language of `setLocale`. `switchToLocale` affects
+only the thread that calls it, so every thread can use its own language:
+
+```nim
+proc greet(locale: string) {.thread.} =
+  let switched = switchToLocale(locale)
+  echo tr("app", "Hello world")                           # -> Hallo Welt
+  if switched: discard restorePreviousLocale()
+
+setLocale "en_US"
+var thread: Thread[string]
+createThread(thread, greet, "de_DE")
+joinThread thread
+```
+
+Restore the language at the end, because a thread pool uses its threads again.
+
 ## The command line tool
 
 ```
@@ -503,6 +536,9 @@ ignored as well, but it appears in `loadErrors()`.
 **The wrong plural form appears.** Check the line `Plural-Forms` in the header of the
 file. It wins over the rule of the library.
 
+**The compiler says "not GC-safe".** Translating in threads needs `-d:useMalloc`, see
+[Threads](#threads).
+
 **Month names stay English.** They need translations of their own, see
 [Where the names come from](#where-the-names-come-from).
 
@@ -535,9 +571,8 @@ locales per user or site, the `esc_*` variants, translations for JavaScript and 
 
 ## Limitations
 
-- **Not thread-safe.** The active language and the loaded files are global. This fits
-  command line and desktop programs, but not a web server that answers requests in
-  different languages at the same time.
+- **Threads need `-d:useMalloc`**, see [Threads](#threads). They take turns when they
+  translate, so more threads do not translate faster.
 - Time zones have no names: `e` and `T` show the offset. The PHP character `B` is
   missing.
 - `formatNumber` always groups by three digits, which is not right for Indian
