@@ -1,5 +1,5 @@
 import std/[unittest, tables, strutils, os]
-import i18n/[mo, po]
+import gettext_i18n/[mo, po]
 
 # Covers header, escapes, context, plural, fuzzy, untranslated and obsolete.
 const Source = """

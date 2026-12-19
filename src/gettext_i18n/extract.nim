@@ -4,7 +4,7 @@ import std/[os, strutils, tables, algorithm]
 import "$nim"/compiler/[ast, parser, idents, options, lineinfos]
 import ./po
 
-# Parameters of the functions in `i18n.nim` up to the last text, in the same
+# Parameters of the functions in `gettext_i18n.nim` up to the last text, in the same
 # order. The names of the functions are normalized, see `normalized`.
 const Signatures = {
   "tr": @["domain", "msgid"],
@@ -184,10 +184,10 @@ proc walk(extractor: var Extractor, node: PNode, fileName: string, sourceLines: 
     callee = node[0]
     for argumentIndex in 1 ..< node.len: arguments.add node[argumentIndex]
     if callee.kind == nkDotExpr and callee.len == 2:
-      # In `"x".tr()` the receiver is the first argument, but in `i18n.tr("x")`
+      # In `"x".tr()` the receiver is the first argument, but in `gettext_i18n.tr("x")`
       # it is only the module name.
       receiver = callee[0]
-      if identName(callee[0]) != "i18n": arguments.insert(callee[0], 0)  # "x".tr()
+      if normalized(identName(callee[0])) != "gettexti18n": arguments.insert(callee[0], 0)  # "x".tr()
       callee = callee[1]
   of nkDotExpr:
     var ignored = ""
@@ -207,7 +207,7 @@ proc walk(extractor: var Extractor, node: PNode, fileName: string, sourceLines: 
       extractor.constants[normalized(identName(name))] = value
 
   # `callee` is now the function name in all spellings: `tr(x)`, `tr"x"`,
-  # `i18n.tr(x)`, `x.tr()` and `x.tr`.
+  # `gettext_i18n.tr(x)`, `x.tr()` and `x.tr`.
   if callee != nil:
     let functionName = normalized(identName(callee))
     if functionName == "usedomain" and arguments.len == 1:

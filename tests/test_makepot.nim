@@ -1,13 +1,14 @@
 import std/[unittest, strutils, tables, os]
-import i18n/[extract, po]
+import gettext_i18n/[extract, po]
 
 # One line per way to write a call, plus things that must not be found.
 const Code = """
-import i18n
+import gettext_i18n
 # translators: %s is a name
 echo tr"Hello %s"
 echo trx("Post", "verb")
-echo i18n.trn("%d file", "%d files", count)
+echo gettext_i18n.trn("%d file", "%d files", count)
+echo gettextI18n.tr("Qualified")
 echo "Method".tr
 echo tr("Long " &
   "text")
@@ -28,15 +29,16 @@ test "finds all calls of the domain":
   var singulars: seq[string]
   for entry in entries: singulars.add entry.singular
   # In the order of the source, without variable, other domain, text and comment.
-  check singulars == @["Hello %s", "Post", "%d file", "Method", "Long text",
+  check singulars == @["Hello %s", "Post", "%d file", "Qualified", "Method",
+                 "Long text",
                  "%d day", "Inline"]
   check entries[0].extractedComments == @["translators: %s is a name"]
   check entries[0].references == @["a.nim:3"]
   check entries[1].context == "verb"
   check entries[2].plural == "%d files"
-  check entries[6].extractedComments == @["translators: inline"]
+  check entries[7].extractedComments == @["translators: inline"]
   # The only warning is about `tr(variable)`.
-  check extractor.warnings.len == 1 and "a.nim:9" in extractor.warnings[0]
+  check extractor.warnings.len == 1 and "a.nim:10" in extractor.warnings[0]
 
 test "method calls are counted once, in their own domain":
   var extractor = Extractor(domain: "default")
@@ -64,7 +66,7 @@ test "other domain":
   check extractor.entries.len == 1
 
 const DomainCode = """
-import i18n
+import gettext_i18n
 const Domain* = "app"
 echo tr("before")
 let early = trNoop("$1 month", "$1 months")

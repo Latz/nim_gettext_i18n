@@ -1,5 +1,5 @@
 import std/[unittest, os, strutils, tables]
-import i18n, i18n/po
+import gettext_i18n, gettext_i18n/po
 import ./domain_module
 
 const

@@ -1,6 +1,6 @@
-# nim-i18n
+# gettext_i18n
 
-[![tests](https://github.com/Latz/nim-i18n/actions/workflows/test.yml/badge.svg)](https://github.com/Latz/nim-i18n/actions/workflows/test.yml)
+[![tests](https://github.com/Latz/gettext_i18n/actions/workflows/test.yml/badge.svg)](https://github.com/Latz/gettext_i18n/actions/workflows/test.yml)
 
 Translate Nim programs with the standard gettext formats, so translators can use Poedit
 or any other gettext editor. The API is modelled on the one of WordPress.
@@ -41,14 +41,14 @@ echo trPlural("app", "$1 file", "$1 files", 3, 3)         # -> 3 Dateien
 You need Nim 2.0.0 or newer.
 
 ```
-nimble install https://github.com/Latz/nim-i18n
+nimble install https://github.com/Latz/gettext_i18n
 ```
 
-This installs the library, which is called `i18n`, and the program `i18n_tool`. To use
+This installs the library, which is called `gettext_i18n`, and the program `i18n_tool`. To use
 the library in a project, add it to your `.nimble` file:
 
 ```
-requires "https://github.com/Latz/nim-i18n >= 0.4.0"
+requires "https://github.com/Latz/gettext_i18n >= 0.5.0"
 ```
 
 Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows by hand with 2.2.8
@@ -68,7 +68,7 @@ lang/app-de_DE.mo     the same in the form that the program reads
 **1. Mark the texts** in `src/app.nim`. The original texts are English:
 
 ```nim
-import i18n
+import gettext_i18n
 
 const Domain = "app"
 initI18n(Domain, "de_DE")    # leave out "de_DE" to detect the language
@@ -372,11 +372,11 @@ with `fr_FR` you get the original text and not German.
 
 ## Names, numbers and dates
 
-The module `i18n/locale` formats values in the active language:
+The module `gettext_i18n/locale` formats values in the active language:
 
 ```nim
 import std/times
-import i18n/locale
+import gettext_i18n/locale
 
 let date = dateTime(2026, mMar, 5, 14, 7)
 
@@ -397,8 +397,8 @@ domain `default`, so they need a file `lang/de_DE.mo`. You can get it in two way
   and compile it to `lang/de_DE.mo`:
 
   ```
-  git clone https://github.com/Latz/nim-i18n
-  i18n_tool makepot nim-i18n/src/i18n lang/default.pot
+  git clone https://github.com/Latz/gettext_i18n
+  i18n_tool makepot gettext_i18n/src/gettext_i18n lang/default.pot
   ```
 
 - **Use the file of WordPress.** The texts are the same, so its `de_DE.mo` works here. Mind
@@ -407,7 +407,7 @@ domain `default`, so they need a file `lang/de_DE.mo`. You can get it in two way
 Then prepare the domain `default` in addition to your own:
 
 ```nim
-import i18n/locale
+import gettext_i18n/locale
 
 initI18n("app", "de_DE")
 initI18n("default")
@@ -421,7 +421,7 @@ too:
 
 ```nim
 import std/times
-import i18n/locale
+import gettext_i18n/locale
 
 let date = dateTime(2026, mMar, 5)
 
@@ -499,7 +499,7 @@ i18n_tool makepot src lang/app.pot --domain=app
 i18n_tool makepot src lang/shop.pot --domain=shop
 ```
 
-It finds every way to write a call, such as `tr"x"`, `"x".tr` and `i18n.tr("x")`.
+It finds every way to write a call, such as `tr"x"`, `"x".tr` and `gettext_i18n.tr("x")`.
 
 **Read the warnings.** They name calls without string literals and files that could not be
 parsed. These texts are missing in the template.
@@ -565,7 +565,7 @@ echo loadErrors()                         # damaged files with the reason
 
 ## API reference
 
-### `i18n`
+### `gettext_i18n`
 
 | Function | Purpose |
 |---|---|
@@ -587,7 +587,7 @@ echo loadErrors()                         # damaged files with the reason
 | `switchToLocale`, `restorePreviousLocale`, `restoreCurrentLocale`, `isLocaleSwitched` | [switch temporarily](#switching-temporarily) |
 | `sanitizeLocale(name)` | remove everything that does not belong in a locale name |
 
-### `i18n/locale`
+### `gettext_i18n/locale`
 
 | Function | Purpose |
 |---|---|
@@ -602,21 +602,21 @@ echo loadErrors()                         # damaged files with the reason
 
 ### For build scripts
 
-`i18n_tool` consists of these modules, and you can use them too: `i18n/extract` collects
-texts from Nim sources, `i18n/po` reads, writes, compiles and checks `.po` files, `i18n/mo`
-reads and writes `.mo` files, and `i18n/plural` evaluates plural rules. `i18n/extract` needs
+`i18n_tool` consists of these modules, and you can use them too: `gettext_i18n/extract` collects
+texts from Nim sources, `gettext_i18n/po` reads, writes, compiles and checks `.po` files, `gettext_i18n/mo`
+reads and writes `.mo` files, and `gettext_i18n/plural` evaluates plural rules. `gettext_i18n/extract` needs
 the sources of the Nim compiler, which are part of the official downloads.
 
 All functions have documentation comments. This generates pages from them:
 
 ```
-nim doc --project --outdir:htmldocs src/i18n.nim
-nim doc --outdir:htmldocs/i18n src/i18n/locale.nim
+nim doc --project --outdir:htmldocs src/gettext_i18n.nim
+nim doc --outdir:htmldocs/gettext_i18n src/gettext_i18n/locale.nim
 ```
 
 ## Coming from WordPress
 
-| WordPress | nim-i18n |
+| WordPress | gettext_i18n |
 |---|---|
 | `__`, `_e` | `tr`, with `echo` |
 | `_x`, `_ex` | `trCtx`, `trx` |
@@ -630,7 +630,7 @@ nim doc --outdir:htmldocs/i18n src/i18n/locale.nim
 | `switch_to_locale`, `restore_previous_locale`, `restore_current_locale` | `switchToLocale`, `restorePreviousLocale`, `restoreCurrentLocale` |
 | `get_available_languages` | `availableLanguages` |
 | `date_i18n`, `wp_date`, `number_format_i18n` | `formatDate`, `formatNumber` |
-| `WP_Locale` | module `i18n/locale` |
+| `WP_Locale` | module `gettext_i18n/locale` |
 | `wp i18n make-pot`, `make-mo` | `i18n_tool makepot`, `compile` |
 
 Nim does not allow names such as `__` and `_x`, so they differ.

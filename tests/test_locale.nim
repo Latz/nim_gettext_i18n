@@ -1,5 +1,5 @@
 import std/[unittest, os, times]
-import i18n, i18n/[locale, po]
+import gettext_i18n, gettext_i18n/[locale, po]
 
 # A Thursday afternoon with single-digit day, month, minute and second.
 let sampleDate = dateTime(2026, mMar, 5, 14, 7, 9, zone = utc())

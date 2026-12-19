@@ -11,7 +11,7 @@
 ##
 ## Without a translation everything appears in English.
 import std/[times, strutils, math]
-import ../i18n
+import ../gettext_i18n
 
 # -- names ---------------------------------------------------------------
 

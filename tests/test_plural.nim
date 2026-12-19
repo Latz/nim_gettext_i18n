@@ -1,5 +1,5 @@
 import std/unittest
-import i18n/plural
+import gettext_i18n/plural
 
 proc forms(header: string, numbers: openArray[int]): seq[int] =
   ## Plural form that the rule in `header` selects for each number.

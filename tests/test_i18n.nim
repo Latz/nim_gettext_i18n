@@ -1,5 +1,5 @@
 import std/[unittest, os, tables, strutils, algorithm]
-import i18n, i18n/po
+import gettext_i18n, gettext_i18n/po
 
 let directory = getTempDir() / "nim_i18n_test"
 createDir directory

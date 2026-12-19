@@ -18,7 +18,7 @@
 ## Before Nim 2.4.4 this needs `-d:useMalloc`. Without it, or with `--mm:refc`, the
 ## compiler rejects calls from threads as "not GC-safe".
 import std/[os, tables, sets, strutils]
-import i18n/[mo, plural]
+import gettext_i18n/[mo, plural]
 when defined(windows):
   import std/widestrs
 

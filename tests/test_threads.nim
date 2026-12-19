@@ -1,5 +1,5 @@
 import std/[unittest, os, atomics, tables]
-import i18n, i18n/[po, locale]
+import gettext_i18n, gettext_i18n/[po, locale]
 
 const
   Domain = "app"

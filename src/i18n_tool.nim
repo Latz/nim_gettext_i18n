@@ -1,7 +1,7 @@
 ## Command line tool for translators and build scripts: `makepot` collects the
 ## strings of a source directory, `compile` turns a `.po` file into a `.mo` file.
 import std/[os, strutils, tables]
-import i18n/[po, extract]
+import gettext_i18n/[po, extract]
 
 const Usage = """
 i18n_tool makepot <source dir> <out.pot> [--domain=name]

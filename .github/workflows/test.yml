@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # the minimum version in i18n.nimble
+          # the minimum version in gettext_i18n.nimble
           - nim: 2.0.0
             sha256: ca1ffec35439a02b3102faf1c1caf5a033f929832b7fa2c76b3a6a7216f14f01
           - nim: 2.2.8
@@ -41,5 +41,5 @@ jobs:
       - name: Build the tool and extract the strings of the library
         run: |
           nimble build
-          ./i18n_tool makepot src/i18n library.pot
+          ./i18n_tool makepot src/gettext_i18n library.pot
           grep -q 'msgid "January"' library.pot
