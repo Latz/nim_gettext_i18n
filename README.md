@@ -1,6 +1,6 @@
-# gettext_i18n
+# nim_gettext_i18n
 
-[![tests](https://github.com/Latz/gettext_i18n/actions/workflows/test.yml/badge.svg)](https://github.com/Latz/gettext_i18n/actions/workflows/test.yml)
+[![tests](https://github.com/Latz/nim_gettext_i18n/actions/workflows/test.yml/badge.svg)](https://github.com/Latz/nim_gettext_i18n/actions/workflows/test.yml)
 
 Translate Nim programs with the standard gettext formats, so translators can use Poedit
 or any other gettext editor. The API is modelled on the one of WordPress.
@@ -41,14 +41,14 @@ echo trPlural("app", "$1 file", "$1 files", 3, 3)         # -> 3 Dateien
 You need Nim 2.0.0 or newer.
 
 ```
-nimble install https://github.com/Latz/gettext_i18n
+nimble install https://github.com/Latz/nim_gettext_i18n
 ```
 
 This installs the library, which is called `gettext_i18n`, and the program `i18n_tool`. To use
 the library in a project, add it to your `.nimble` file:
 
 ```
-requires "https://github.com/Latz/gettext_i18n >= 0.5.0"
+requires "https://github.com/Latz/nim_gettext_i18n >= 0.5.0"
 ```
 
 Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows by hand with 2.2.8
@@ -397,8 +397,8 @@ domain `default`, so they need a file `lang/de_DE.mo`. You can get it in two way
   and compile it to `lang/de_DE.mo`:
 
   ```
-  git clone https://github.com/Latz/gettext_i18n
-  i18n_tool makepot gettext_i18n/src/gettext_i18n lang/default.pot
+  git clone https://github.com/Latz/nim_gettext_i18n
+  i18n_tool makepot nim_gettext_i18n/src/gettext_i18n lang/default.pot
   ```
 
 - **Use the file of WordPress.** The texts are the same, so its `de_DE.mo` works here. Mind
