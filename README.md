@@ -2,9 +2,8 @@
 
 [![tests](https://github.com/Latz/nim-i18n/actions/workflows/test.yml/badge.svg)](https://github.com/Latz/nim-i18n/actions/workflows/test.yml)
 
-Translations for Nim programs, modelled on the l10n API of WordPress. It uses the
-standard gettext formats, so translators can work with Poedit or any other
-gettext editor.
+Translate Nim programs with the standard gettext formats, so translators can use Poedit
+or any other gettext editor. The API is modelled on the one of WordPress.
 
 ```nim
 initI18n("app", "de_DE")
@@ -13,56 +12,58 @@ echo tr("app", "Hello world")                             # -> Hallo Welt
 echo trPlural("app", "$1 file", "$1 files", 3, 3)         # -> 3 Dateien
 ```
 
-- **Translate** with contexts, plural forms and separate text domains
-- **All plural rules** of gettext, not only singular and plural
-- **Load on demand** from files next to the program, or **embed** them in it
-- **Placeholders** such as `$1` that translators can reorder
-- **Switch languages** while the program runs, with fallbacks such as `de_AT` → `de`
-- **Localized names, numbers and dates**, including genitive month names
-- **Command line tool** that collects the strings of your sources and compiles
-  `.po` files, with a check for wrong placeholders
+- **Texts** with placeholders, contexts and the plural rules of every language
+- **Language files** next to the program, or embedded in it
+- **Languages** can change while the program runs, with fallbacks such as `de_AT` → `de`
+- **Month names, numbers and dates** in the language of the user
+- **A command line tool** collects the texts of your sources, compiles translations and
+  finds wrong placeholders
 - **No dependencies** besides Nim itself; GNU gettext is not needed
 
 ## Contents
 
-- [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
 - [Translating texts](#translating-texts)
-- [Text domains and files](#text-domains-and-files)
+- [Language files](#language-files)
 - [Choosing the language](#choosing-the-language)
 - [Names, numbers and dates](#names-numbers-and-dates)
 - [Threads](#threads)
 - [The command line tool](#the-command-line-tool)
 - [Troubleshooting](#troubleshooting)
-- [Coming from WordPress](#coming-from-wordpress)
 - [Limitations](#limitations)
-- [API overview](#api-overview)
+- [API reference](#api-reference)
+- [Coming from WordPress](#coming-from-wordpress)
 - [Development](#development)
-- [License](#license)
-
-## Requirements
-
-Nim 2.0.0 or newer. The tests run on Linux with Nim 2.0.0, 2.2.8 and 2.4.4, and the
-library is developed on Windows. macOS is untested.
-
-`i18n_tool` uses the parser of the Nim compiler. Its sources are part of the
-official Nim downloads.
 
 ## Installation
+
+You need Nim 2.0.0 or newer.
 
 ```
 nimble install https://github.com/Latz/nim-i18n
 ```
 
-This installs the library, which is called `i18n`, and the program `i18n_tool`.
-In your own `.nimble` file:
+This installs the library, which is called `i18n`, and the program `i18n_tool`. To use
+the library in a project, add it to your `.nimble` file:
 
 ```
-requires "https://github.com/Latz/nim-i18n"
+requires "https://github.com/Latz/nim-i18n >= 0.4.0"
 ```
+
+Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows by hand with 2.2.8
+and 2.4.4. macOS is untested.
 
 ## Quick start
+
+At the end, the project looks like this:
+
+```
+src/app.nim           the program
+lang/app.pot          template with all texts, made by i18n_tool
+lang/app-de_DE.po     German translation, edited by the translator
+lang/app-de_DE.mo     the same in the form that the program reads
+```
 
 **1. Mark the texts** in `src/app.nim`. The original texts are English:
 
@@ -80,7 +81,9 @@ for count in [1, 3]:
 # -> 3 Dateien
 ```
 
-**2. Collect them** in a template. The directory `lang` must exist:
+`Domain` is the name of your set of translations. It is also part of the file names.
+
+**2. Collect the texts** in a template. Create the directory `lang` first:
 
 ```
 i18n_tool makepot src lang/app.pot --domain=app
@@ -107,98 +110,49 @@ msgstr[0] "$1 Datei"
 msgstr[1] "$1 Dateien"
 ```
 
-**4. Compile** the translation. This writes `lang/app-de_DE.mo`:
+**4. Compile the translation.** This writes `lang/app-de_DE.mo`:
 
 ```
 i18n_tool compile lang/app-de_DE.po
 ```
 
-**5. Run** the program. It looks for the `.mo` files in the directory `lang` next to
-itself, not in the current directory. Ship them with it, or
-[embed them](#embedding-translations). The `.po` and `.pot` files are not needed at
-run time.
+**5. Run the program.** It searches for `lang` in its own directory, so it has to be
+next to `lang` and not in `src`:
+
+```
+nim c -r --outdir:. src/app.nim
+```
+
+Ship the `.mo` files with the program or [embed them](#embedding). The `.po` and `.pot`
+files are not needed at run time.
 
 ## Translating texts
 
-There is a long form that names the domain, and a short form without it:
-
-| Long form | Short form |
+| Purpose | Function |
 |---|---|
-| `tr(domain, msgid, args...)` | `tr(msgid)`, `tr(msgid, [args])` |
-| `trCtx(domain, ctx, msgid, args...)` | `trx(msgid, ctx)`, `trx(msgid, ctx, [args])` |
-| `trPlural(domain, singular, plural, count, args...)` | `trn(singular, plural, count, args...)` |
-| `trPluralCtx(domain, ctx, singular, plural, count, args...)` | `trnx(singular, plural, count, ctx, args...)` |
-| `hasTranslation(domain, msgid, ctx = "")` | `hasTranslation(msgid)` |
+| a text | `tr(domain, msgid, args...)` |
+| a text that depends on a number | `trPlural(domain, singular, plural, count, args...)` |
+| a text with several meanings | `trCtx(domain, ctx, msgid, args...)` |
+| both | `trPluralCtx(domain, ctx, singular, plural, count, args...)` |
 
-If there is no translation, you get the original text, so a program always works
-without any language files.
-
-### Short forms
-
-`useDomain` sets the domain of the short forms, from that line to the end of the
-module:
-
-```nim
-useDomain "app"
-
-echo tr"Hello world"                                      # -> Hallo Welt
-echo tr("Hello $1", ["Ada"])                              # -> Hallo Ada
-echo trn("$1 file", "$1 files", 3, 3)                     # -> 3 Dateien
-```
-
-Other modules are not affected, so every module that uses short forms needs its own
-`useDomain`. Without it they belong to the domain `default`.
-
-To check a text with a context, use the long form of `hasTranslation`: the call
-`hasTranslation("Post", "verb")` means the domain "Post" and the text "verb".
-
-`tr` and `trx` take the arguments as a list in `[]`, because `tr("a", "b")` is the long
-form with domain and text. The WordPress names `_`, `_x` and `_n` are not possible: Nim
-does not accept them as identifiers.
-
-### Context
-
-One English word can need several translations. The context tells them apart, and
-translators see it. Note that it comes before the text in the long form and after it
-in the short one:
-
-```nim
-useDomain "app"
-
-echo trCtx("app", "verb", "Post")                         # -> Senden
-echo trx("Post", "noun")                                  # -> Beitrag
-```
-
-### Plural forms
-
-Languages have between one and six plural forms. `count` selects the right one. It is
-not inserted by itself, so pass it again as an argument:
-
-```nim
-echo trPlural("app", "$1 file", "$1 files", 1, 1)         # -> 1 Datei
-echo trPlural("app", "$1 file", "$1 files", 5, 5)         # -> 5 Dateien
-```
-
-The rule comes from the header `Plural-Forms` of the file. If it is missing or invalid,
-the library uses its own rule for the locale, and the English one for languages that it
-does not know.
-
-Do not build plurals yourself with `if count == 1`: that is wrong in Russian, Polish,
-Arabic and many other languages.
+If there is no translation, you get the original text. So a program always works, even
+without any language files. There are also [short forms](#short-forms) without the domain.
 
 ### Placeholders
 
-`$1`, `$2` and so on stand for the arguments, so translators can change the order. `$#`
-is the next argument and `$$` a dollar sign. Arguments of the long forms and of `trn` can
-have any type with a `$` operator; lists in `[]` contain strings.
+`$1`, `$2` and so on stand for the arguments. Translators can change their order.
 
 ```nim
 echo tr("app", "$1 of $2", 3, "ten")                      # -> 3 von ten
 ```
 
-A placeholder without an argument stays in the text. A mistake in a translation never
-raises an exception. Without any arguments the text is returned unchanged, also with
-`$$`, so you can format it yourself:
+- An argument can have any type with a `$` operator.
+- `$#` is the next argument, `$$` is a dollar sign.
+- A placeholder without an argument stays in the text. A mistake in a translation never
+  raises an exception.
+
+Without any arguments the text is not changed, not even `$$`. So you can also format it
+yourself:
 
 ```nim
 import std/strutils
@@ -206,8 +160,64 @@ import std/strutils
 echo tr("app", "Hello $name") % ["name", "Ada"]           # -> Hallo Ada
 ```
 
-`fmt` and `&` from `strformat` do not work here, because they need the text at
-compile time.
+`fmt` and `&` from `strformat` do not work here, because they need the text at compile
+time.
+
+### Plural forms
+
+Languages have between one and six plural forms. `count` selects the right one. It is not
+inserted by itself, so pass it again as an argument:
+
+```nim
+echo trPlural("app", "$1 file", "$1 files", 1, 1)         # -> 1 Datei
+echo trPlural("app", "$1 file", "$1 files", 5, 5)         # -> 5 Dateien
+```
+
+Do not select the form yourself with `if count == 1`. That is wrong in Russian, Polish,
+Arabic and many other languages.
+
+The rule comes from the line `Plural-Forms` in the header of the language file. If it is
+missing or invalid, the library uses its own rule for the language, or the English one if
+it does not know the language.
+
+### Context
+
+One English word can need several translations. The context tells them apart, and
+translators see it:
+
+```nim
+echo trCtx("app", "verb", "Post")                         # -> Senden
+echo trCtx("app", "noun", "Post")                         # -> Beitrag
+```
+
+### Short forms
+
+After `useDomain` you can leave out the domain:
+
+```nim
+useDomain "app"
+
+echo tr"Hello world"                                      # -> Hallo Welt
+echo tr("Hello $1", ["Ada"])                              # -> Hallo Ada
+echo trx("Post", "verb")                                  # -> Senden
+echo trn("$1 file", "$1 files", 3, 3)                     # -> 3 Dateien
+```
+
+| Long form | Short form |
+|---|---|
+| `tr(domain, msgid, args...)` | `tr(msgid)`, `tr(msgid, [args])` |
+| `trCtx(domain, ctx, msgid, args...)` | `trx(msgid, ctx)`, `trx(msgid, ctx, [args])` |
+| `trPlural(domain, singular, plural, count, args...)` | `trn(singular, plural, count, args...)` |
+| `trPluralCtx(domain, ctx, singular, plural, count, args...)` | `trnx(singular, plural, count, ctx, args...)` |
+
+Three things to know:
+
+- **`useDomain` is valid for one module**, from its line to the end of the file. Every
+  module with short forms needs its own. Without it they use the domain `default`.
+- **`tr` and `trx` take the arguments as a list of strings in `[]`.** The compiler does
+  not warn if you forget the brackets: `tr("Hello $1", name)` means the domain "Hello $1"
+  and the text in `name`.
+- **The context comes after the text** in the short forms, but before it in the long ones.
 
 ### Marking texts for later
 
@@ -218,13 +228,13 @@ let message = trNoop("app", "$1 file", "$1 files")
 echo trNooped(message, 3, 3)                              # -> 3 Dateien
 ```
 
-`trnxNoop(domain, singular, plural, ctx)` adds a context. The short forms leave out the
-domain.
+`trnxNoop(domain, singular, plural, ctx)` adds a context. Both have short forms without
+the domain.
 
 ### Hints for translators
 
-A comment that starts with `translators:` directly above the call, or inside the
-same line, ends up in the template:
+A comment that starts with `translators:` goes into the template. It stands directly above
+the call or in the same line:
 
 ```nim
 # translators: the button that sends a message
@@ -234,19 +244,24 @@ echo #[translators: greeting]# tr("app", "Hello world")   # -> Hallo Welt
 
 ### Rules for texts
 
-- `makepot` reads the source without running it, so texts and contexts must be string
-  literals. Literals joined with `&` are fine, variables are not.
-- A domain can also be a constant of the same file, such as `const Domain = "app"`.
-  Constants of other modules are reported as a warning.
-- `tr"..."` is a raw string: `\n` stays a backslash and an n. Write `tr("...\n")` if
-  you need escapes.
+`i18n_tool` reads your sources without running them. Therefore:
+
+- **Texts and contexts must be string literals.** Literals joined with `&` are fine,
+  variables are not.
+- **The domain must be a string literal or a constant of the same file**, such as
+  `const Domain = "app"`. Constants of other modules cause a warning.
+
+Two more hints:
+
+- `tr"..."` is a raw string: `\n` stays a backslash and an n. Write `tr("...\n")` if you
+  need escapes.
 - Translate whole sentences instead of joining fragments. The order of words differs
   between languages.
 
-## Text domains and files
+## Language files
 
-A text domain is a named set of translations, for example one per program or library.
-Call `initI18n` once for each:
+A text domain is a named set of translations, for example one per program or library. Call
+`initI18n` once for each:
 
 ```nim
 initI18n("app", "de_DE")
@@ -260,16 +275,16 @@ echo tr("shop", "Cart")                                   # -> Warenkorb
 | `shop` | `lang/shop-de_DE.mo` |
 | `default` | `lang/de_DE.mo` |
 
-The third parameter is another directory, for example for Linux packages:
+The directory `lang` is next to the program. The third parameter sets another one, for
+example for Linux packages:
 
 ```nim
 initI18n("app", "de_DE", "/usr/share/myprogram/lang")
 ```
 
-A file is loaded with the first translation that needs it, also after switching the
-language.
+A file is read when its first translation is needed, not before.
 
-### Embedding translations
+### Embedding
 
 A program can contain its translations, so that it is a single file:
 
@@ -281,23 +296,20 @@ embedCatalog("app", "de_DE", German)
 echo tr("app", "Hello world")                             # -> Hallo Welt
 ```
 
-Files on disk win over embedded ones, so you can still correct a translation without
-a new build. Compile the `.po` files before the program.
+Compile the `.po` files before the program. Files on disk win over embedded ones, so you
+can still correct a translation without a new build.
 
-### Finer control
+### More control
 
-- `registerTextDomain(domain, directory)` sets the directory of a domain without
-  touching the language. `initI18n` uses it. Files that are already loaded stay, so call
-  `unloadTextDomain(domain)` before you change the directory.
-- `loadTextDomain(domain, moFilePath, locale = "")` loads one certain file at once and
-  returns whether it worked. The file belongs to the given locale, by default the
-  active one. Use it for additional files.
-- `unloadTextDomain(domain)` removes the translations and the registration. With
-  `reloadable = true` the registration stays, and the file is read again when it is
-  needed, for example because it has changed.
+- `registerTextDomain(domain, directory)` sets only the directory. `initI18n` uses it.
+- `loadTextDomain(domain, moFilePath, locale = "")` adds one more file at once and returns
+  whether it worked. Without `locale` it belongs to the active language.
+- `unloadTextDomain(domain)` removes all translations and the directory. Call it before
+  you change the directory of a domain. With `reloadable = true` it only forgets the
+  content, and the file is read again when it is needed.
 
-If several files of a domain contain the same text, the registered file wins, then the
-others in the order in which they were loaded, then embedded ones.
+If several files of a domain contain the same text, this order decides: the file from
+`initI18n`, then files from `loadTextDomain`, then embedded ones.
 
 ## Choosing the language
 
@@ -315,12 +327,23 @@ echo getLocale()                 # -> fr_FR
 
 `fr-FR` works as well and becomes `fr_FR`. The names of the files need the underscore.
 
+### Language menu
+
+`availableLanguages` lists the languages of a domain, from a directory and from embedded
+translations:
+
+```nim
+import std/os
+
+echo availableLanguages(getAppDir() / "lang", "app")      # -> @["de_DE"]
+```
+
 If the language comes from outside, for example from a web request, accept only those of
-your [language menu](#language-menu). Every unknown one costs a search on the disk.
+this list. Every unknown one costs a search on the disk.
 
 ### Switching temporarily
 
-This is useful to write an e-mail in the language of its recipient, for example:
+For example to write an e-mail in the language of its recipient:
 
 ```nim
 setLocale "fr_FR"
@@ -330,13 +353,13 @@ discard restorePreviousLocale()
 echo getLocale()                 # -> fr_FR
 ```
 
-`switchToLocale` can be nested. It returns `false` if the language is already active;
-then do not restore it either. `restoreCurrentLocale` undoes all switches at once.
+`switchToLocale` can be nested. It returns `false` if the language is already active; then
+do not restore it either. `restoreCurrentLocale` undoes all switches at once.
 
 ### Fallbacks
 
 If a text is missing, the search goes on without the last part of the locale:
-`de_DE_formal` → `de_DE` → `de`. You can add regions for the languages you support:
+`de_DE_formal` → `de_DE` → `de`. You can add the regions that you support:
 
 ```nim
 setFallbackLocales "de_DE", "pt_BR"
@@ -344,21 +367,12 @@ setLocale "de_AT"
 echo tr("app", "Hello world")    # -> Hallo Welt
 ```
 
-Fallbacks only apply within the same language. Somebody with `de_AT` gets the German
-of `de_DE`, but somebody with `fr_FR` sees the original text and not German.
-
-### Language menu
-
-`availableLanguages` lists the languages of a domain, from the `.mo` files in a
-directory and from embedded catalogs:
-
-```nim
-import std/os
-
-echo availableLanguages(getAppDir() / "lang", "app")      # -> @["de_DE"]
-```
+Fallbacks stay within the same language. With `de_AT` you get the German of `de_DE`, but
+with `fr_FR` you get the original text and not German.
 
 ## Names, numbers and dates
+
+The module `i18n/locale` formats values in the active language:
 
 ```nim
 import std/times
@@ -370,27 +384,25 @@ echo formatNumber(1234567)                                # -> 1.234.567
 echo formatNumber(1234.5, 2)                              # -> 1.234,50
 echo formatDate("l, j. F Y", date)                        # -> Donnerstag, 5. März 2026
 echo monthName(3), " ", weekdayAbbrev(4)                  # -> März Do.
-echo isRtl()                                              # -> false
 ```
 
-Weekdays count from 0 (Sunday) to 6, months from 1 to 12.
+Months count from 1 to 12, weekdays from 0 (Sunday) to 6.
 
-### Where the names come from
+### Translating the names
 
-Month names, separators and so on are ordinary texts of the `default` domain, so they
-have to be translated as well. Without translations they are English. You have two
-options:
+**Without more files, names and formats stay English.** They are ordinary texts of the
+domain `default`, so they need a file `lang/de_DE.mo`. You can get it in two ways:
 
-- **Translate them yourself.** Collect the 67 texts of the library, translate the
-  template and compile it to `lang/de_DE.mo`:
+- **Translate them yourself.** Collect the 67 texts of the library, translate the template
+  and compile it to `lang/de_DE.mo`:
 
   ```
   git clone https://github.com/Latz/nim-i18n
   i18n_tool makepot nim-i18n/src/i18n lang/default.pot
   ```
 
-- **Use the translations of WordPress.** The texts and contexts are the same, so its
-  `de_DE.mo` works here. Mind its license (GPL) if you distribute the files.
+- **Use the file of WordPress.** The texts are the same, so its `de_DE.mo` works here. Mind
+  its license (GPL) if you distribute it.
 
 Then prepare the domain `default` in addition to your own:
 
@@ -404,7 +416,20 @@ echo monthName(3)                                         # -> März
 
 ### Date formats
 
-`formatDate` takes the format characters of PHP:
+The order of day and month differs between languages, so let translators change the format
+too:
+
+```nim
+import std/times
+import i18n/locale
+
+let date = dateTime(2026, mMar, 5)
+
+echo formatDate(tr("app", "F j, Y"), date)                # -> 5. März 2026
+echo formatDate(r"\Y\e\a\r Y", date)                      # -> Year 2026
+```
+
+The format characters are those of PHP. A backslash shows the next character literally.
 
 | | Characters |
 |---|---|
@@ -416,46 +441,15 @@ echo monthName(3)                                         # -> März
 | Time zone | `P` +01:00, `p` like `P` but Z for UTC, `O` +0100, `Z` seconds, `e` and `T` like `P`, `I` daylight saving time |
 | Complete | `c` ISO 8601, `r` RFC 2822, `U` Unix time |
 
-A backslash shows the next character literally. The order of day and month differs
-between languages, so let translators change the format too:
-
-```nim
-import std/times
-import i18n/locale
-
-let date = dateTime(2026, mMar, 5)
-
-echo formatDate(tr("app", "F j, Y"), date)                # -> 5. März 2026
-echo formatDate("\\Y\\e\\a\\r Y", date)                   # -> Year 2026
-```
-
-Some languages use the genitive for a month next to a day, for example Polish
-*marzec*, but *5 marca*. Translators switch this on by translating the text `off` with
-the context `decline months names: on or off` as `on`.
-
-### Other properties
-
-- `isRtl()`: whether the language is written from right to left
-- `listItemSeparator()`: the text between list items, `", "` in English
-- `wordCountType()`: whether a language counts words or characters
+Some languages use the genitive for a month next to a day, for example Polish *marzec*, but
+*5 marca*. Translators switch this on by translating the text `off` with the context
+`decline months names: on or off` as `on`.
 
 ## Threads
 
-All functions can be called from any thread. Before Nim 2.4.4 the program has to be
-compiled with `-d:useMalloc`, because the allocator of older versions can crash when
-memory of a thread that has ended is freed. Put this into the `config.nims` of your
-program:
-
-```
-switch("define", "useMalloc")
-```
-
-Without it, older versions reject such calls with "not GC-safe". The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does not.
-On Windows use a current Nim for threads: with 2.0.0, programs with threads rarely crash
-when they end, even without this library.
-
-Threads share the translations and the language of `setLocale`. `switchToLocale` affects
-only the thread that calls it, so every thread can use its own language:
+All functions can be called from any thread. Threads share the translations and the
+language of `setLocale`. `switchToLocale` affects only the thread that calls it, so every
+thread can use its own language:
 
 ```nim
 proc greet(locale: string) {.thread.} =
@@ -471,6 +465,20 @@ joinThread thread
 
 Restore the language at the end, because a thread pool uses its threads again.
 
+**Before Nim 2.4.4** you have to compile your program with `useMalloc`. Put this into its
+`config.nims`:
+
+```
+switch("define", "useMalloc")
+```
+
+The allocator of older versions can crash when memory of a thread that has ended is freed.
+Without the switch, they reject translations in threads as "not GC-safe". On Windows also
+avoid Nim 2.0.0: there, programs with threads sometimes crash when they end, even without
+this library.
+
+The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does not.
+
 ## The command line tool
 
 ```
@@ -478,43 +486,44 @@ i18n_tool makepot <source dir> <out.pot> [--domain=name]
 i18n_tool compile <in.po> [out.mo]
 ```
 
-The exit code is 0 on success, 1 on errors and 2 on wrong usage. Warnings go to stderr
-and do not change the exit code.
+The exit code is 0 on success, 1 on errors and 2 on wrong usage. Warnings go to stderr and
+do not change the exit code.
 
 ### makepot
 
-Searches all `.nim` files below a directory and writes a template. It finds every way
-to write a call, such as `tr"x"`, `"x".tr` and `i18n.tr("x")`, and it follows `useDomain`.
-Each run collects one domain, `default` unless you pass `--domain`:
+Collects the texts of one domain from all `.nim` files below a directory. The domain is
+`default` unless you pass `--domain`, so run it once per domain:
 
 ```
 i18n_tool makepot src lang/app.pot --domain=app
 i18n_tool makepot src lang/shop.pot --domain=shop
 ```
 
-Read the warnings: they name calls without string literals and files that could not be
+It finds every way to write a call, such as `tr"x"`, `"x".tr` and `i18n.tr("x")`.
+
+**Read the warnings.** They name calls without string literals and files that could not be
 parsed. These texts are missing in the template.
 
-To update existing translations with a new template, use *Translation → Update from POT
-file* in Poedit, or `msgmerge`.
+When your texts have changed, run it again and update the translations from the new
+template: with *Translation → Update from POT file* in Poedit, or with `msgmerge`.
 
 ### compile
 
-Turns a `.po` file into a `.mo` file, by default next to it. Fuzzy and untranslated
-entries are left out, so these texts appear in English.
+Turns a `.po` file into a `.mo` file, by default next to it. Fuzzy and untranslated entries
+are left out, so these texts appear in English.
 
-Mistakes in the file are errors with a line number, such as duplicate entries or plural
-forms in the wrong order. An existing `.mo` file is not touched then.
+Mistakes such as duplicate entries or plural forms in the wrong order are errors with a
+line number. An existing `.mo` file is not touched then.
 
-Placeholders that do not match the original are reported as warnings:
+Placeholders that do not match the original are only warnings:
 
 ```
 warning: "$1 files": missing $1, unexpected $2
 ```
 
-The check knows `%d`, `%1$s`, `$1`, `$name`, `$#` and `{name}`. Numbered and named
-placeholders may change their order. The number may be missing in plural forms that
-stand for only a few counts, as in "one file".
+The check knows `$1`, `$#`, `$name`, `{name}`, `%d` and `%1$s`. Numbered and named
+placeholders may change their order. The number may be missing in plural forms that stand
+for only a few counts, as in "one file".
 
 ## Troubleshooting
 
@@ -529,86 +538,105 @@ echo isTextDomainLoaded("app")            # only after the first translation
 echo loadErrors()                         # damaged files with the reason
 ```
 
-- Is the name of the file right? `app-de_DE.mo` for the domain `app`, `de_DE.mo` for
-  `default`.
-- Is the directory right? The default is `lang` next to the program. A relative path
-  passed to `initI18n` refers to the current directory.
-- Does the module have a `useDomain`? Without it, short forms search in `default`.
-- Has the `.po` file been compiled since the last change, and is the entry not fuzzy?
-- Was the text changed in the source? Then it is a new text for gettext.
+- Is the file in the right directory? By default it is `lang` next to the program. A
+  relative path passed to `initI18n` refers to the current directory.
+- Does the file have the right name? `app-de_DE.mo` for the domain `app`, `de_DE.mo` for
+  `default`. A missing file is not an error, because not every language needs one.
+- Was the `.po` file compiled after the last change, and is the entry not fuzzy?
+- Was the text changed in the source? Then it needs a new translation.
+- Does the module with the short form have a `useDomain`?
 
-A missing file is not an error, because not every language needs one. A damaged file is
-ignored as well, but it appears in `loadErrors()`.
+**Month names and numbers stay English.** They need a file of their own, see
+[Translating the names](#translating-the-names).
 
-**The wrong plural form appears.** Check the line `Plural-Forms` in the header of the
-file. It wins over the rule of the library.
+**The wrong plural form appears.** Check the line `Plural-Forms` in the header of the file.
 
-**The compiler says "not GC-safe".** Translating in threads needs Nim 2.4.4 or
-`-d:useMalloc`, and does not work with `--mm:refc`, see [Threads](#threads).
-
-**Month names stay English.** They need translations of their own, see
-[Where the names come from](#where-the-names-come-from).
-
-## Coming from WordPress
-
-| WordPress | nim-i18n |
-|---|---|
-| `__`, `_e` | `tr`, with `echo` |
-| `_x`, `_ex` | `trx`, `trCtx` |
-| `_n`, `_nx` | `trn`, `trnx`, `trPlural`, `trPluralCtx` |
-| `_n_noop`, `_nx_noop` | `trNoop`, `trnxNoop` |
-| `translate_nooped_plural` | `trNooped` |
-| `has_translation` | `hasTranslation` |
-| `load_textdomain`, `unload_textdomain` | `loadTextDomain`, `unloadTextDomain` |
-| `load_plugin_textdomain` | `initI18n`, `registerTextDomain` |
-| `is_textdomain_loaded` | `isTextDomainLoaded` |
-| `get_locale`, `determine_locale` | `getLocale`, `determineLocale` |
-| `switch_to_locale`, `restore_previous_locale`, `restore_current_locale` | `switchToLocale`, `restorePreviousLocale`, `restoreCurrentLocale` |
-| `get_available_languages` | `availableLanguages` |
-| `wp_date`, `date_i18n` | `formatDate` |
-| `number_format_i18n` | `formatNumber` |
-| `WP_Locale` | module `i18n/locale` |
-| `wp i18n make-pot`, `make-mo` | `i18n_tool makepot`, `compile` |
-
-The names differ because Nim does not allow identifiers such as `__` and `_x`.
-
-Not included are the parts that only make sense in WordPress: filters and actions,
-locales per user or site, the `esc_*` variants, translations for JavaScript and the
-`.l10n.php` format. Fallbacks between locales are an addition of this library.
+**The compiler says "not GC-safe".** See [Threads](#threads).
 
 ## Limitations
 
 - Threads take turns when they translate, so more threads do not translate faster.
-  Before Nim 2.4.4 they need `-d:useMalloc`, see [Threads](#threads).
-- Time zones have no names: `e` and `T` show the offset. The PHP character `B` is
-  missing.
-- `formatNumber` always groups by three digits, which is not right for Indian
-  languages, for example.
+- `formatNumber` always groups by three digits, which is not right for Indian languages,
+  for example.
+- Time zones have no names: `e` and `T` show the offset. The PHP character `B` is missing.
 - Language files must be in UTF-8. The `charset` in the header is ignored.
-- Random damage to `.mo` files never crashed the library in fuzz tests, but a
-  manipulated file can use much more memory than its size. Keep that in mind if you
-  load files from strangers.
+- Only load `.mo` files that you trust. Random damage never crashed the library in our
+  tests, but a manipulated file can use much more memory than its size.
 
-## API overview
+## API reference
 
-All functions have documentation comments. Generate the reference with:
+### `i18n`
+
+| Function | Purpose |
+|---|---|
+| `initI18n(domain, locale = "", directory = "")` | prepare a domain and set the language |
+| `useDomain(domain)` | set the domain of the short forms in this module |
+| `tr`, `trCtx`, `trPlural`, `trPluralCtx` | [translate](#translating-texts) |
+| `tr`, `trx`, `trn`, `trnx` | translate, [short forms](#short-forms) |
+| `trNoop`, `trnxNoop`, `trNooped` | [mark now, translate later](#marking-texts-for-later) |
+| `hasTranslation(domain, msgid, ctx = "")` | whether a text is translated; the short form `hasTranslation(msgid)` has no context |
+| `embedCatalog(domain, locale, moData)` | add translations from inside the program |
+| `registerTextDomain`, `loadTextDomain`, `unloadTextDomain` | [control the files](#more-control) |
+| `isTextDomainLoaded(domain = "default")` | whether translations are loaded for the active language |
+| `loadErrors()` | damaged files with the reason |
+| `translationHeaders(domain = "default")` | header lines of the language files |
+| `availableLanguages(directory, domain = "default")` | languages for a menu |
+| `getLocale()`, `setLocale(locale)` | the active language |
+| `determineLocale()` | the language of the system |
+| `setFallbackLocales(locales...)` | [fallbacks](#fallbacks) |
+| `switchToLocale`, `restorePreviousLocale`, `restoreCurrentLocale`, `isLocaleSwitched` | [switch temporarily](#switching-temporarily) |
+| `sanitizeLocale(name)` | remove everything that does not belong in a locale name |
+
+### `i18n/locale`
+
+| Function | Purpose |
+|---|---|
+| `formatNumber(number, decimals = 0)` | number with separators |
+| `formatDate(format, dateTime)` | [date and time](#date-formats) |
+| `monthName`, `monthAbbrev`, `monthGenitive` | names of the months 1 to 12 |
+| `weekdayName`, `weekdayAbbrev`, `weekdayInitial` | names of the weekdays 0 to 6 |
+| `meridiem(value)` | translation of `am`, `pm`, `AM` and `PM` |
+| `isRtl()` | whether the language is written from right to left |
+| `listItemSeparator()` | the text between list items, `", "` in English |
+| `wordCountType()` | whether a language counts words or characters |
+
+### For build scripts
+
+`i18n_tool` consists of these modules, and you can use them too: `i18n/extract` collects
+texts from Nim sources, `i18n/po` reads, writes, compiles and checks `.po` files, `i18n/mo`
+reads and writes `.mo` files, and `i18n/plural` evaluates plural rules. `i18n/extract` needs
+the sources of the Nim compiler, which are part of the official downloads.
+
+All functions have documentation comments. This generates pages from them:
 
 ```
 nim doc --project --outdir:htmldocs src/i18n.nim
 nim doc --outdir:htmldocs/i18n src/i18n/locale.nim
 ```
 
-| Module | Content |
-|---|---|
-| `i18n` | translation, text domains, choosing the language |
-| `i18n/locale` | names, numbers, dates, properties of the language |
-| `i18n/po` | parse, write, compile and check `.po` files |
-| `i18n/mo` | read and write `.mo` files |
-| `i18n/plural` | evaluate plural rules |
-| `i18n/extract` | collect texts from Nim sources |
+## Coming from WordPress
 
-Most programs only need the first two. The others are the building blocks of the tool
-and can be used in build scripts.
+| WordPress | nim-i18n |
+|---|---|
+| `__`, `_e` | `tr`, with `echo` |
+| `_x`, `_ex` | `trCtx`, `trx` |
+| `_n`, `_nx` | `trPlural`, `trPluralCtx`, `trn`, `trnx` |
+| `_n_noop`, `_nx_noop`, `translate_nooped_plural` | `trNoop`, `trnxNoop`, `trNooped` |
+| `has_translation` | `hasTranslation` |
+| `load_plugin_textdomain` | `initI18n` |
+| `load_textdomain`, `unload_textdomain` | `loadTextDomain`, `unloadTextDomain` |
+| `is_textdomain_loaded` | `isTextDomainLoaded` |
+| `get_locale`, `determine_locale` | `getLocale`, `determineLocale` |
+| `switch_to_locale`, `restore_previous_locale`, `restore_current_locale` | `switchToLocale`, `restorePreviousLocale`, `restoreCurrentLocale` |
+| `get_available_languages` | `availableLanguages` |
+| `date_i18n`, `wp_date`, `number_format_i18n` | `formatDate`, `formatNumber` |
+| `WP_Locale` | module `i18n/locale` |
+| `wp i18n make-pot`, `make-mo` | `i18n_tool makepot`, `compile` |
+
+Nim does not allow names such as `__` and `_x`, so they differ.
+
+Parts that only make sense in WordPress are not included: filters and actions, locales per
+user or site, the `esc_*` variants, translations for JavaScript and the `.l10n.php` format.
 
 ## Development
 
@@ -617,8 +645,8 @@ nimble test      # run all tests
 nimble build     # build i18n_tool
 ```
 
-Every push and pull request is tested on Linux with the oldest supported and a current
-Nim version, see `.github/workflows/test.yml`.
+GitHub Actions runs the tests on Linux for every push and pull request, see
+[test.yml](.github/workflows/test.yml).
 
 ## License
 
