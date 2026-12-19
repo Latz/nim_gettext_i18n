@@ -146,6 +146,9 @@ test "damaged embedded catalog":
   embedCatalog("damaged", "de_DE", "garbage")
   check tr("damaged", "Hello") == "Hello"
   check "too short" in loadErrors()["embedded:damaged-de_DE"]
+  # Nothing is left of it when it is removed.
+  discard unloadTextDomain("damaged")
+  check "embedded:damaged-de_DE" notin loadErrors()
 
 # From here on the short forms belong to this domain.
 useDomain Domain

@@ -149,6 +149,9 @@ echo trn("$1 file", "$1 files", 3, 3)                     # -> 3 Dateien
 Other modules are not affected, so every module that uses short forms needs its own
 `useDomain`. Without it they belong to the domain `default`.
 
+To check a text with a context, use the long form of `hasTranslation`: the call
+`hasTranslation("Post", "verb")` means the domain "Post" and the text "verb".
+
 `tr` and `trx` take the arguments as a list in `[]`, because `tr("a", "b")` is the long
 form with domain and text. The WordPress names `_`, `_x` and `_n` are not possible: Nim
 does not accept them as identifiers.
@@ -284,7 +287,8 @@ a new build. Compile the `.po` files before the program.
 ### Finer control
 
 - `registerTextDomain(domain, directory)` sets the directory of a domain without
-  touching the language. `initI18n` uses it.
+  touching the language. `initI18n` uses it. Files that are already loaded stay, so call
+  `unloadTextDomain(domain)` before you change the directory.
 - `loadTextDomain(domain, moFilePath, locale = "")` loads one certain file at once and
   returns whether it worked. The file belongs to the given locale, by default the
   active one. Use it for additional files.
@@ -308,6 +312,11 @@ order:
 setLocale "fr_FR"                # from your settings; "" detects again
 echo getLocale()                 # -> fr_FR
 ```
+
+`fr-FR` works as well and becomes `fr_FR`. The names of the files need the underscore.
+
+If the language comes from outside, for example from a web request, accept only those of
+your [language menu](#language-menu). Every unknown one costs a search on the disk.
 
 ### Switching temporarily
 
@@ -340,15 +349,13 @@ of `de_DE`, but somebody with `fr_FR` sees the original text and not German.
 
 ### Language menu
 
-`availableLanguages` lists the names of the `.mo` files in a directory. With a domain
-other than `default` they start with its name:
+`availableLanguages` lists the languages of a domain, from the `.mo` files in a
+directory and from embedded catalogs:
 
 ```nim
-import std/[os, strutils]
+import std/os
 
-for name in availableLanguages(getAppDir() / "lang"):
-  if name.startsWith("app-"): echo name["app-".len .. ^1]
-# -> de_DE
+echo availableLanguages(getAppDir() / "lang", "app")      # -> @["de_DE"]
 ```
 
 ## Names, numbers and dates

@@ -67,6 +67,7 @@ const DomainCode = """
 import i18n
 const Domain* = "app"
 echo tr("before")
+let early = trNoop("$1 month", "$1 months")
 echo tr(Domain, "Long $1", name)
 echo trCtx(Domain, "verb", "Post")
 echo trPlural("app", "$1 file", "$1 files", count, count)
@@ -97,7 +98,8 @@ test "long and short forms with useDomain":
     "disk|$1 error|$1 errors", "|Short|", "|Short $1|", "|Seq $1|", "menu|Open|",
     "|$1 day|$1 days", "unit|$1 bit|$1 bits", "|$1 hour|$1 hours"]
   check found("other") == @["|$1 week|$1 weeks", "|Elsewhere|"]
-  check found("default") == @["|before|", "|next file|"]
+  # Without `useDomain`, `trNooped` searches in `default`.
+  check found("default") == @["|before|", "|$1 month|$1 months", "|next file|"]
 
 test "unrelated code with the same names":
   # A function of the program called `tr`, and a constant that is not the domain.

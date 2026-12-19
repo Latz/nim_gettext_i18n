@@ -1,4 +1,4 @@
-import std/[unittest, os, tables, strutils]
+import std/[unittest, os, tables, strutils, algorithm]
 import i18n, i18n/po
 
 let directory = getTempDir() / "nim_i18n_test"
@@ -139,6 +139,28 @@ test "fallback within the same language":
   check tr("region", "Only here") == "Only here"
   setLocale "de_DE"
 
+test "locales with a hyphen":
+  # Browsers and many settings write `de-DE`.
+  setLocale "de-DE"
+  check getLocale() == "de_DE"
+  check tr"Hello" == "Hallo"
+  check switchToLocale("fr-FR")
+  check tr"Hello" == "Bonjour"
+  check restorePreviousLocale()
+  setLocale "de_DE"
+
+test "unknown locales do not fill the memory":
+  let before = getOccupiedMem()
+  for number in 1 .. 5000:
+    check switchToLocale("xx_" & $number)
+    check tr"Hello" == "Hello"
+    check restorePreviousLocale()
+  # Remembering all of them would take about 700 KB.
+  check getOccupiedMem() - before < 300_000
+  # Loaded files are still there.
+  check tr"Hello" == "Hallo"
+  check tr"Bye" == "Tschuess"
+
 test "locale names are harmless and detected":
   # Must not lead out of the language directory.
   check sanitizeLocale("../../etc/pass wd") == "etcpasswd"
@@ -156,4 +178,15 @@ test "operating system locale without environment variables":
   check detectedLocale == sanitizeLocale(detectedLocale)
 
 test "available languages":
-  check "de_DE" in availableLanguages(directory)
+  let languages = availableLanguages(directory)
+  check "de_DE" in languages and "fr_FR" in languages
+  # Files of other domains are no languages.
+  for language in languages: check '-' notin language
+  # `admin` is an ordinary domain, and `admin-extra` another one.
+  mofile "admin-de_DE.mo", "msgid \"a\"\nmsgstr \"b\"\n"
+  mofile "admin-extra-fr_FR.mo", "msgid \"a\"\nmsgstr \"b\"\n"
+  check availableLanguages(directory, "admin") == @["de_DE"]
+  # Embedded languages count as well, but only once.
+  for locale in ["de_DE", "pl_PL"]: embedCatalog("admin", locale, "not parsed here")
+  check availableLanguages(directory, "admin").sorted == @["de_DE", "pl_PL"]
+  check availableLanguages(directory / "missing", "shop").len == 0

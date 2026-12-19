@@ -68,6 +68,8 @@ type
     ## Untranslated plural strings, made by `trNoop` and `trnxNoop`.
     single*, plural*, context*, domain*: string
 
+const MaxAttempts = 1000   # limit for `attemptedLoads`
+
 var
   # The plural rule can depend on the locale, so the path alone is not enough.
   catalogByFile: Table[(string, string), Catalog]         # (path, locale)
@@ -87,9 +89,11 @@ var localeStack {.threadvar.}: seq[string]
 # -- locale --------------------------------------------------------------
 
 proc sanitizeLocale*(name: string): string =
-  ## Locale names end up in file paths, so keep only harmless characters.
+  ## Locale names end up in file paths, so keep only harmless characters. Browsers and
+  ## Windows write `de-DE`, gettext `de_DE`.
   for character in name:
-    if character in Letters + Digits + {'_', '-'}: result.add character
+    if character in Letters + Digits + {'_'}: result.add character
+    elif character == '-': result.add '_'
 
 when defined(windows):
   proc getUserDefaultLocaleName(name: WideCString, size: cint): cint
@@ -113,8 +117,7 @@ proc determineLocale*(): string =
       # 85 is LOCALE_NAME_MAX_LENGTH of the Windows API.
       var localeNameBuffer = newWideCString(85)
       if getUserDefaultLocaleName(localeNameBuffer, 85) > 0:
-        # Windows writes `de-DE`, gettext `de_DE`.
-        result = sanitizeLocale(($localeNameBuffer).replace('-', '_'))
+        result = sanitizeLocale($localeNameBuffer)
   # `C` and `POSIX` mean "no language".
   if result.len == 0 or result in ["C", "POSIX"]:
     result = "en_US"
@@ -245,6 +248,7 @@ proc forgetAttempts(domain: string) =
 
 proc registerTextDomain*(domain, directory: string) =
   ## Load `directory/domain-locale.mo` (`directory/locale.mo` for "default") on first use.
+  ## Files that are already loaded stay; call `unloadTextDomain` first to replace them.
   locked:
     directoryByDomain[domain] = directory
     forgetAttempts domain
@@ -272,6 +276,10 @@ proc initI18n*(domain: string, locale = "", directory = "") =
     registerTextDomain(domain, if directory.len > 0: directory else: getAppDir() / "lang")
     if locale.len > 0: setLocale locale
 
+proc embeddedName(domain, locale: string): string =
+  ## Stands for the path in `loadErrors`.
+  "embedded:" & domain & "-" & locale
+
 proc parseEmbedded(embedded: EmbeddedCatalog, locale, domain: string) =
   ## Parses an embedded catalog on first use; a damaged one is reported once.
   if embedded.parsed: return
@@ -279,11 +287,14 @@ proc parseEmbedded(embedded: EmbeddedCatalog, locale, domain: string) =
   try:
     embedded.catalog = parseCatalog(embedded.content, locale)
   except ValueError:
-    errorByPath["embedded:" & domain & "-" & locale] = getCurrentExceptionMsg()
+    errorByPath[embeddedName(domain, locale)] = getCurrentExceptionMsg()
 
 proc loadRegisteredFile(domain, locale: string) =
   ## Loads the registered file of `domain` for `locale` on first use.
   let localeAndDomain = (locale, domain)
+  # Locales can come from outside, for example from a web browser. Forgetting costs
+  # only one more look at the disk.
+  if attemptedLoads.len >= MaxAttempts: attemptedLoads.clear()
   # Remember the attempt even if it fails. Otherwise every translation would look
   # for a missing file again.
   if domain in directoryByDomain and not attemptedLoads.containsOrIncl(localeAndDomain):
@@ -345,6 +356,7 @@ proc unloadTextDomain*(domain = "default", reloadable = false): bool =
     for localeAndDomain, embeddedList in embeddedCatalogs:
       if localeAndDomain[1] == domain:
         matchingKeys.add localeAndDomain
+        errorByPath.del embeddedName(domain, localeAndDomain[0])
         for embedded in embeddedList:
           if embedded.catalog != nil: result = true
           embedded.catalog = nil
@@ -362,15 +374,20 @@ proc translationHeaders*(domain = "default"): OrderedTable[string, string] =
         # Adds the header only if no earlier file has set it.
         discard result.hasKeyOrPut(headerName, headerValue)
 
-proc availableLanguages*(directory: string): seq[string] =
-  ## Locales with a `.mo` file in `directory`. Skips the additional files of
-  ## WordPress such as `admin-de_DE.mo`.
-  for path in walkFiles(directory / "*.mo"):
-    let fileName = path.splitFile.name
-    # WordPress splits its translations into several files per language.
-    if not (fileName.startsWith("admin-") or fileName.startsWith("ms-") or
-            fileName.startsWith("continents-cities")):
-      result.add fileName
+proc availableLanguages*(directory: string, domain = "default"): seq[string] =
+  ## Locales of `domain` that have a `.mo` file in `directory` or are embedded, in no
+  ## particular order.
+  let prefix = if domain == "default": "" else: domain & "-"
+  for kind, path in walkDir(directory):
+    let (_, fileName, extension) = path.splitFile
+    if extension == ".mo" and fileName.startsWith(prefix):
+      let locale = fileName[prefix.len .. ^1]
+      # With a hyphen it is a file of another domain, as in `shop-de_DE`.
+      if locale.len > 0 and '-' notin locale: result.add locale
+  locked:
+    for localeAndDomain in embeddedCatalogs.keys:
+      if localeAndDomain[1] == domain and localeAndDomain[0] notin result:
+        result.add localeAndDomain[0]
 
 # -- translation ---------------------------------------------------------
 
@@ -521,7 +538,7 @@ proc trNoop*(domain, singular, plural: string): NoopPlural =
   NoopPlural(single: singular, plural: plural, domain: domain)
 
 proc trNoop*(singular, plural: string): NoopPlural =
-  ## Without `useDomain`, `trNooped` decides about the domain.
+  ## Short form for the domain `default`.
   NoopPlural(single: singular, plural: plural)
 
 proc trnxNoop*(domain, singular, plural, ctx: string): NoopPlural =
@@ -529,7 +546,7 @@ proc trnxNoop*(domain, singular, plural, ctx: string): NoopPlural =
   NoopPlural(single: singular, plural: plural, context: ctx, domain: domain)
 
 proc trnxNoop*(singular, plural, ctx: string): NoopPlural =
-  ## Without `useDomain`, `trNooped` decides about the domain.
+  ## Short form for the domain `default`.
   NoopPlural(single: singular, plural: plural, context: ctx)
 
 proc trNooped*(noopPlural: NoopPlural, count: int, args: varargs[string, `$`]): string =
@@ -543,7 +560,8 @@ proc hasTranslation*(domain, msgid: string, ctx = ""): bool =
   locked: result = lookup(msgid, ctx, domain).catalog != nil
 
 proc hasTranslation*(msgid: string): bool =
-  ## Short form of `hasTranslation(domain, msgid)`.
+  ## Short form of `hasTranslation(domain, msgid)`. It has no context, because
+  ## `hasTranslation("a", "b")` already means domain and text.
   hasTranslation("default", msgid)
 
 template useDomain*(domain: static string) =

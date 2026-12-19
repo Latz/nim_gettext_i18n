@@ -136,9 +136,6 @@ proc addCall(extractor: var Extractor, functionName: string, arguments: seq[PNod
   # `useDomain` already caused a warning, one for every text would not help.
   elif extractor.domainUnknown: return
   elif extractor.moduleDomain.len > 0: domain = extractor.moduleDomain
-  # Here `trNooped` decides later, so the text belongs to whichever domain is being
-  # extracted.
-  elif functionName.endsWith("noop"): domain = extractor.domain
   else: domain = "default"
   # Texts of other domains go into their own files.
   if domain != extractor.domain:
