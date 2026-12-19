@@ -9,11 +9,21 @@ permissions:
 
 jobs:
   linux:
+    name: linux, Nim ${{ matrix.nim }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the minimum version in i18n.nimble
+          - nim: 2.0.0
+            sha256: ca1ffec35439a02b3102faf1c1caf5a033f929832b7fa2c76b3a6a7216f14f01
+          - nim: 2.2.8
+            sha256: eed763d0f8ed849781198fe18730638eb520e5ada81d8bc916f8d3c1b256dd6e
     env:
-      NIM_VERSION: 2.2.8
-      NIM_SHA256: eed763d0f8ed849781198fe18730638eb520e5ada81d8bc916f8d3c1b256dd6e
+      NIM_VERSION: ${{ matrix.nim }}
+      NIM_SHA256: ${{ matrix.sha256 }}
     steps:
       - uses: actions/checkout@v5
       # The official archive also contains the compiler sources that makepot needs.
