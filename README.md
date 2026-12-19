@@ -43,7 +43,7 @@ echo trPlural("app", "$1 file", "$1 files", 3, 3)         # -> 3 Dateien
 
 ## Requirements
 
-Nim 2.0.0 or newer. The tests run on Linux with Nim 2.0.0 and 2.2.8, and the
+Nim 2.0.0 or newer. The tests run on Linux with Nim 2.0.0, 2.2.8 and 2.4.4, and the
 library is developed on Windows. macOS is untested.
 
 `i18n_tool` uses the parser of the Nim compiler. Its sources are part of the
@@ -434,16 +434,16 @@ the context `decline months names: on or off` as `on`.
 
 ## Threads
 
-All functions can be called from any thread if the program is compiled with
-`-d:useMalloc`. Put this into the `config.nims` of your program:
+All functions can be called from any thread. Before Nim 2.4.4 the program has to be
+compiled with `-d:useMalloc`, because the allocator of older versions can crash when
+memory of a thread that has ended is freed. Put this into the `config.nims` of your
+program:
 
 ```
 switch("define", "useMalloc")
 ```
 
-Without it the compiler rejects such calls with "not GC-safe". The reason is the
-default allocator of Nim: it can crash when memory of a thread that has ended is freed.
-The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does not.
+Without it, older versions reject such calls with "not GC-safe". The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does not.
 On Windows use a current Nim for threads: with 2.0.0, programs with threads rarely crash
 when they end, even without this library.
 
@@ -536,8 +536,8 @@ ignored as well, but it appears in `loadErrors()`.
 **The wrong plural form appears.** Check the line `Plural-Forms` in the header of the
 file. It wins over the rule of the library.
 
-**The compiler says "not GC-safe".** Translating in threads needs `-d:useMalloc`, see
-[Threads](#threads).
+**The compiler says "not GC-safe".** Translating in threads needs Nim 2.4.4 or
+`-d:useMalloc`, and does not work with `--mm:refc`, see [Threads](#threads).
 
 **Month names stay English.** They need translations of their own, see
 [Where the names come from](#where-the-names-come-from).
@@ -571,8 +571,8 @@ locales per user or site, the `esc_*` variants, translations for JavaScript and 
 
 ## Limitations
 
-- **Threads need `-d:useMalloc`**, see [Threads](#threads). They take turns when they
-  translate, so more threads do not translate faster.
+- Threads take turns when they translate, so more threads do not translate faster.
+  Before Nim 2.4.4 they need `-d:useMalloc`, see [Threads](#threads).
 - Time zones have no names: `e` and `T` show the offset. The PHP character `B` is
   missing.
 - `formatNumber` always groups by three digits, which is not right for Indian

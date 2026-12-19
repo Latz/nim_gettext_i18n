@@ -21,6 +21,8 @@ jobs:
             sha256: ca1ffec35439a02b3102faf1c1caf5a033f929832b7fa2c76b3a6a7216f14f01
           - nim: 2.2.8
             sha256: eed763d0f8ed849781198fe18730638eb520e5ada81d8bc916f8d3c1b256dd6e
+          - nim: 2.4.4
+            sha256: 8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2
     env:
       NIM_VERSION: ${{ matrix.nim }}
       NIM_SHA256: ${{ matrix.sha256 }}

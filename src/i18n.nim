@@ -13,19 +13,20 @@
 ## A text domain is a named set of translations, for example one per library.
 ## Short forms belong to the domain of `useDomain`, otherwise to `default`.
 ##
-## With `-d:useMalloc` all functions can be called from any thread. Threads share the
-## translations and the locale of `setLocale`; `switchToLocale` affects only the
-## thread that calls it. Without `-d:useMalloc`, or with `--mm:refc`, the compiler
-## rejects calls from threads as "not GC-safe".
+## All functions can be called from any thread. Threads share the translations and the
+## locale of `setLocale`; `switchToLocale` affects only the thread that calls it.
+## Before Nim 2.4.4 this needs `-d:useMalloc`. Without it, or with `--mm:refc`, the
+## compiler rejects calls from threads as "not GC-safe".
 import std/[os, tables, sets, strutils]
 import i18n/[mo, plural]
 when defined(windows):
   import std/widestrs
 
-# The allocator of Nim crashes when memory of a thread that has ended is freed, and any
-# thread can load a catalog. So only `useMalloc` is safe. With `refc` every thread has
-# its own heap.
-const CanShareState = compileOption("threads") and defined(useMalloc) and
+# Any thread can load a catalog, so memory of threads that have ended is freed later.
+# The allocator of older Nim versions can crash then: 2.2.8 does, 2.4.4 does not, those
+# in between are untested. With `refc` every thread has its own heap.
+const CanShareState = compileOption("threads") and
+  (defined(useMalloc) or (NimMajor, NimMinor, NimPatch) >= (2, 4, 4)) and
   (defined(gcOrc) or defined(gcArc) or defined(gcAtomicArc))
 
 when CanShareState:
