@@ -1,12 +1,17 @@
 ## gettext-style translation, modelled on the WordPress l10n API.
 ##
 ## .. code-block:: nim
-##   registerTextDomain "default", "lang"   # lang/de_DE.mo
+##   const Domain = "app"
+##   initI18n(Domain, "de_DE")      # lang/app-de_DE.mo next to the program
+##   echo tr(Domain, "Hello world")
+##   echo trPlural(Domain, "$1 file", "$1 files", 3, 3)
+##
+##   useDomain Domain               # short forms for the rest of this module
 ##   echo tr"Hello world"
-##   echo trn("%d file", "%d files", 3)
+##   echo trn("$1 file", "$1 files", 3, 3)
 ##
 ## A text domain is a named set of translations, for example one per library.
-## Everything without an explicit domain belongs to `default`.
+## Short forms belong to the domain of `useDomain`, otherwise to `default`.
 ##
 ## shortcut: all state is global and not thread-safe; move it into a context
 ## object (or threadvar) when parallel requests need different languages.
@@ -22,21 +27,29 @@ type
     data: MoData
     rule: PluralRule
 
+  EmbeddedCatalog = ref object
+    ## A `.mo` file inside the program. It is parsed when it is first needed.
+    content: string
+    parsed: bool
+    catalog: Catalog   ## nil until parsed, and if the content is damaged
+
   NoopPlural* = object
     ## Untranslated plural strings, made by `trNoop` and `trnxNoop`.
     single*, plural*, context*, domain*: string
 
 var
-  catalogByPath: Table[string, Catalog]                   # by file path
+  # The plural rule can depend on the locale, so the path alone is not enough.
+  catalogByFile: Table[(string, string), Catalog]         # (path, locale)
   loadedCatalogs: Table[(string, string), seq[Catalog]]  # (locale, domain)
+  embeddedCatalogs: Table[(string, string), seq[EmbeddedCatalog]]   # (locale, domain)
   directoryByDomain: Table[string, string]                # domain -> directory
   attemptedLoads: HashSet[(string, string)]                # just-in-time load done
   errorByPath: OrderedTable[string, string]               # damaged files: path -> message
   currentLocale = ""          # base locale, empty until it is detected
   localeStack: seq[string]    # locales of `switchToLocale`, the last one is active
   fallbackLocales: seq[string]       # set with `setFallbackLocales`
-  candidatesLocale = ""              # locale that `cachedCandidates` belongs to
-  cachedCandidates: seq[string]      # result of `localeCandidates`
+  candidates: seq[string]            # locales to search, see `updateCandidates`
+  candidatesValid = false            # false after every change of the locale
 
 # -- locale --------------------------------------------------------------
 
@@ -84,6 +97,7 @@ proc getLocale*(): string =
 proc setLocale*(locale: string) =
   ## Sets the base locale; an empty string means "detect again".
   currentLocale = sanitizeLocale(locale)
+  candidatesValid = false
 
 proc switchToLocale*(locale: string): bool =
   ## Switches temporarily until `restorePreviousLocale` or `restoreCurrentLocale`.
@@ -93,18 +107,21 @@ proc switchToLocale*(locale: string): bool =
   # restore it either.
   if newLocale.len == 0 or newLocale == getLocale(): return false
   localeStack.add newLocale
+  candidatesValid = false
   true
 
 proc restorePreviousLocale*(): bool =
   ## Undoes the last `switchToLocale`. Returns false if there was none.
   if localeStack.len == 0: return false
   discard localeStack.pop()
+  candidatesValid = false
   true
 
 proc restoreCurrentLocale*(): bool =
   ## Undoes all `switchToLocale` calls. Returns false if there were none.
   result = localeStack.len > 0
   localeStack.setLen 0
+  candidatesValid = false
 
 proc languageOf(locale: string): string =
   ## The language without region: `de` for `de_AT`.
@@ -116,25 +133,24 @@ proc setFallbackLocales*(locales: varargs[string]) =
   ## a user with `fr_FR` still sees the original texts.
   fallbackLocales.setLen 0
   for locale in locales: fallbackLocales.add sanitizeLocale(locale)
-  # Compute the candidates again at the next translation.
-  candidatesLocale = ""
+  candidatesValid = false
 
-proc localeCandidates(): seq[string] =
-  ## All locales to search, best first. For `de_AT` these are `de_AT`, `de` and
-  ## the fallback locales for German.
+proc updateCandidates() =
+  ## Sets `candidates` to all locales to search, best first. For `de_AT` these are
+  ## `de_AT`, `de` and the fallback locales for German.
+  # Called for every translation, so do the work only after a change.
+  if candidatesValid: return
   let locale = getLocale()
-  # Called for every translation, so remember the result for the active locale.
-  if locale == candidatesLocale: return cachedCandidates
+  candidates.setLen 0
   # Drop one part after the other: `de_DE_formal`, `de_DE`, `de`.
   var shortened = locale
   while shortened.len > 0:
-    result.add shortened
+    candidates.add shortened
     shortened = shortened[0 ..< max(shortened.rfind('_'), 0)]
   for fallback in fallbackLocales:
-    if languageOf(fallback) == languageOf(locale) and fallback notin result:
-      result.add fallback
-  candidatesLocale = locale
-  cachedCandidates = result
+    if languageOf(fallback) == languageOf(locale) and fallback notin candidates:
+      candidates.add fallback
+  candidatesValid = true
 
 proc isLocaleSwitched*(): bool =
   ## Whether a `switchToLocale` is still in effect.
@@ -142,36 +158,41 @@ proc isLocaleSwitched*(): bool =
 
 # -- text domains --------------------------------------------------------
 
-proc readCatalog(path: string): Catalog =
+proc parseCatalog(content, locale: string): Catalog =
+  ## Raises `ValueError` if `content` is not a valid `.mo` file.
+  let data = parseMo(content)
+  var pluralFormsHeader = ""
+  for headerName, headerValue in data.headers:   # WordPress exports lower-case names
+    if cmpIgnoreCase(headerName, "Plural-Forms") == 0: pluralFormsHeader = headerValue
+  Catalog(data: data, rule: pluralRule(pluralFormsHeader, locale))
+
+proc readCatalog(path, locale: string): Catalog =
   ## nil if the file is missing or damaged.
   # Every file is read only once.
-  if path in catalogByPath: return catalogByPath[path]
+  if (path, locale) in catalogByFile: return catalogByFile[(path, locale)]
   # The file may have been repaired or removed since the last attempt.
   errorByPath.del path
   # A missing language is normal and not an error.
   if not fileExists(path): return nil
   try:
-    let data = parseMo(readFile(path))
-    var pluralFormsHeader = ""
-    for headerName, headerValue in data.headers:   # WordPress exports lower-case names
-      if cmpIgnoreCase(headerName, "Plural-Forms") == 0: pluralFormsHeader = headerValue
-    result = Catalog(data: data, rule: pluralRule(pluralFormsHeader))
-    catalogByPath[path] = result
+    result = parseCatalog(readFile(path), locale)
+    catalogByFile[(path, locale)] = result
   except IOError, ValueError:
     errorByPath[path] = getCurrentExceptionMsg()
 
 proc loadErrors*(): OrderedTable[string, string] =
-  ## Path and message of every file that exists but could not be loaded.
+  ## Path and message of every file that exists but could not be loaded. The path
+  ## of a catalog from `embedCatalog` is `embedded:domain-locale`.
   errorByPath
 
 proc loadTextDomain*(domain, moFilePath: string, locale = ""): bool =
   ## Adds `moFilePath` to the domain. Where files overlap, the first one wins;
   ## the file of `registerTextDomain` always comes first.
-  # Read first, so that a failure changes nothing.
-  let catalog = readCatalog(moFilePath)
-  if catalog == nil: return false
   # Without an explicit locale the file belongs to the active one.
   let targetLocale = if locale.len > 0: sanitizeLocale(locale) else: getLocale()
+  # Read first, so that a failure changes nothing.
+  let catalog = readCatalog(moFilePath, targetLocale)
+  if catalog == nil: return false
   let localeAndDomain = (targetLocale, domain)
   # Loading the same file twice has no effect.
   if catalog notin loadedCatalogs.getOrDefault(localeAndDomain):
@@ -191,6 +212,36 @@ proc registerTextDomain*(domain, directory: string) =
   directoryByDomain[domain] = directory
   forgetAttempts domain
 
+proc embedCatalog*(domain, locale, moData: string) =
+  ## Adds a `.mo` file that is part of the program. Files on disk win over it, so
+  ## they can correct it. `staticRead` needs a constant, and its path is relative
+  ## to the source file:
+  ##
+  ## .. code-block:: nim
+  ##   const German = staticRead("../lang/app-de_DE.mo")
+  ##   embedCatalog("app", "de_DE", German)
+  let localeAndDomain = (sanitizeLocale(locale), domain)
+  # Embedding the same content twice has no effect.
+  for embedded in embeddedCatalogs.getOrDefault(localeAndDomain):
+    if embedded.content == moData: return
+  embeddedCatalogs.mgetOrPut(localeAndDomain, @[]).add EmbeddedCatalog(content: moData)
+
+proc initI18n*(domain: string, locale = "", directory = "") =
+  ## Prepares `domain`: its translations are `directory/domain-locale.mo`, by default
+  ## in `lang` next to the program. Call it once for every domain.
+  ## An empty `locale` keeps the active one, which is detected if none was set.
+  registerTextDomain(domain, if directory.len > 0: directory else: getAppDir() / "lang")
+  if locale.len > 0: setLocale locale
+
+proc parseEmbedded(embedded: EmbeddedCatalog, locale, domain: string) =
+  ## Parses an embedded catalog on first use; a damaged one is reported once.
+  if embedded.parsed: return
+  embedded.parsed = true
+  try:
+    embedded.catalog = parseCatalog(embedded.content, locale)
+  except ValueError:
+    errorByPath["embedded:" & domain & "-" & locale] = getCurrentExceptionMsg()
+
 proc loadRegisteredFile(domain, locale: string) =
   ## Loads the registered file of `domain` for `locale` on first use.
   let localeAndDomain = (locale, domain)
@@ -201,27 +252,38 @@ proc loadRegisteredFile(domain, locale: string) =
     let fileName =
       if domain == "default": locale
       else: domain & "-" & locale
-    let catalog = readCatalog(directoryByDomain[domain] / fileName & ".mo")
+    let catalog = readCatalog(directoryByDomain[domain] / fileName & ".mo", locale)
     # At the front, so the registered file wins over files added earlier.
     if catalog != nil and catalog notin loadedCatalogs.getOrDefault(localeAndDomain):
       loadedCatalogs.mgetOrPut(localeAndDomain, @[]).insert(catalog, 0)
 
 iterator files(domain: string): Catalog =
   ## Catalogs of `domain` in lookup order: those of the active locale, then those
-  ## of its fallbacks. Files of fallbacks are loaded only if the search gets there.
-  for locale in localeCandidates():
+  ## of its fallbacks. Catalogs are loaded only if the search gets there.
+  updateCandidates()
+  for locale in candidates:
     loadRegisteredFile(domain, locale)
-    for catalog in loadedCatalogs.getOrDefault((locale, domain)): yield catalog
+    # `withValue` gives access without copying the lists.
+    loadedCatalogs.withValue((locale, domain), catalogs):
+      for catalog in catalogs[]: yield catalog
+    embeddedCatalogs.withValue((locale, domain), embeddedList):
+      for embedded in embeddedList[]:
+        parseEmbedded(embedded, locale, domain)
+        if embedded.catalog != nil: yield embedded.catalog
 
 proc isTextDomainLoaded*(domain = "default"): bool =
   ## Whether a file is loaded for the active locale or one of its fallbacks.
   ## Does not load one itself.
-  for locale in localeCandidates():
+  updateCandidates()
+  for locale in candidates:
     if loadedCatalogs.getOrDefault((locale, domain)).len > 0: return true
+    for embedded in embeddedCatalogs.getOrDefault((locale, domain)):
+      if embedded.catalog != nil: return true
 
 proc unloadTextDomain*(domain = "default", reloadable = false): bool =
-  ## Unless `reloadable`, the domain is also unregistered, so it is not loaded
-  ## again just in time.
+  ## Removes the translations of `domain` in all languages. Returns whether there
+  ## were any. Unless `reloadable`, the domain is also unregistered and its embedded
+  ## catalogs are removed, so it is not loaded again just in time.
   # Collect first: a table must not change while it is being iterated.
   var matchingKeys: seq[(string, string)]
   for localeAndDomain in loadedCatalogs.keys:
@@ -233,11 +295,21 @@ proc unloadTextDomain*(domain = "default", reloadable = false): bool =
     # when they are loaded again.
     for catalog in loadedCatalogs[localeAndDomain]:
       # The table is indexed by path, so search for the catalog.
-      var catalogPaths: seq[string]
-      for path, cachedCatalog in catalogByPath:
-        if cachedCatalog == catalog: catalogPaths.add path
-      for path in catalogPaths: catalogByPath.del path   # re-read from disk next time
+      var cachedFiles: seq[(string, string)]
+      for file, cachedCatalog in catalogByFile:
+        if cachedCatalog == catalog: cachedFiles.add file
+      for file in cachedFiles: catalogByFile.del file   # re-read from disk next time
     loadedCatalogs.del localeAndDomain
+  matchingKeys.setLen 0
+  for localeAndDomain, embeddedList in embeddedCatalogs:
+    if localeAndDomain[1] == domain:
+      matchingKeys.add localeAndDomain
+      for embedded in embeddedList:
+        if embedded.catalog != nil: result = true
+        embedded.catalog = nil
+        embedded.parsed = false
+  if not reloadable:
+    for localeAndDomain in matchingKeys: embeddedCatalogs.del localeAndDomain
   forgetAttempts domain
   if not reloadable: directoryByDomain.del domain
 
@@ -272,55 +344,176 @@ proc lookup(text, context, domain: string): tuple[catalog: Catalog, translation:
     if translation.len > 0 and translation[0] != '\0':
       return (catalog, translation)
 
-proc trx*(text, context: string, domain = "default"): string =
-  ## Translates `text` where `context` tells apart equal texts with different
-  ## meanings. Returns `text` itself if there is no translation.
-  let match = lookup(text, context, domain)
+proc pluralForm(forms: string, formIndex: int): string =
+  ## Cuts one form out of the forms joined with `\0`. A broken rule or a missing
+  ## form must not crash the program: then the first form is returned.
+  var formStart = 0
+  for skipped in 0 ..< formIndex:
+    let separator = forms.find('\0', formStart)
+    if separator < 0: return pluralForm(forms, 0)
+    formStart = separator + 1
+  var formEnd = forms.find('\0', formStart)
+  if formEnd < 0: formEnd = forms.len
+  # The first form is never empty, `lookup` makes sure of that.
+  if formEnd == formStart: return pluralForm(forms, 0)
+  forms[formStart ..< formEnd]
+
+proc fill(text: string, args: openArray[string]): string =
+  ## Replaces `$1`, `$2` ... and `$#` (the next argument), and `$$` by `$`. Anything
+  ## else stays as it is: a mistake in a translation must not crash the program.
+  ## Without arguments the text is not changed at all.
+  if args.len == 0: return text
+  # One allocation is enough unless an argument is used several times.
+  var capacity = text.len
+  for arg in args: capacity += arg.len
+  result = newStringOfCap(capacity)
+  var position, nextArgument = 0
+  while position < text.len:
+    let start = position
+    inc position
+    if text[start] != '$' or position == text.len:
+      result.add text[start]
+      continue
+    var argumentIndex = -1
+    case text[position]
+    of '$':
+      result.add '$'
+      inc position
+      continue
+    of '#':
+      argumentIndex = nextArgument
+      inc nextArgument
+      inc position
+    of '1' .. '9':
+      var number = 0
+      while position < text.len and text[position] in Digits:
+        # The limit prevents an overflow; nobody passes that many arguments.
+        number = min(number * 10 + ord(text[position]) - ord('0'), 1_000_000)
+        inc position
+      argumentIndex = number - 1
+    else: discard
+    if argumentIndex in 0 ..< args.len: result.add args[argumentIndex]
+    else: result.add text[start ..< position]
+
+proc translate(domain, context, msgid: string, args: openArray[string]): string =
+  ## Common part of all functions without plural.
+  let match = lookup(msgid, context, domain)
   # A text may be used with and without plural; without it the first form is the
   # singular.
-  if match.catalog == nil: text else: match.translation.split('\0')[0]
+  fill(if match.catalog == nil: msgid else: pluralForm(match.translation, 0), args)
 
-proc tr*(text: string, domain = "default"): string =
-  ## Translates `text`, or returns it unchanged if there is no translation.
-  trx(text, "", domain)
-
-proc trnx*(single, plural: string, count: int, context: string,
-           domain = "default"): string =
-  ## Like `trn`, with a `context` as in `trx`.
-  let match = lookup(single, context, domain)
+proc translatePlural(domain, context, singular, plural: string, count: int,
+                     args: openArray[string]): string =
+  ## Common part of all functions with plural.
+  let match = lookup(singular, context, domain)
   if match.catalog == nil:
     # The texts in the source are English, so the English rule applies.
-    return if count == 1: single else: plural
+    return fill(if count == 1: singular else: plural, args)
   # Every file has its own rule, so use the one that belongs to the match.
-  let pluralForms = match.translation.split('\0')
-  # A broken rule or a missing form must not crash the program: fall back to the
-  # first form.
-  let formIndex = match.catalog.rule(count)
-  if formIndex >= 0 and formIndex < pluralForms.len and
-      pluralForms[formIndex].len > 0:
-    pluralForms[formIndex]
-  else:
-    pluralForms[0]
+  fill(pluralForm(match.translation, match.catalog.rule(count)), args)
 
-proc trn*(single, plural: string, count: int, domain = "default"): string =
-  ## Translates the form that fits `count`. Without a translation it returns
-  ## `single` for 1 and `plural` otherwise. Does not insert the number.
-  trnx(single, plural, count, "", domain)
+# All functions return the original text if there is no translation, and insert
+# `args` for `$1`, `$2` ... or `$#`.
 
-proc trNoop*(single, plural: string, domain = ""): NoopPlural =
+# -- long forms with an explicit domain
+
+proc tr*(domain, msgid: string, args: varargs[string, `$`]): string =
+  ## Translates `msgid`.
+  translate(domain, "", msgid, args)
+
+proc trCtx*(domain, ctx, msgid: string, args: varargs[string, `$`]): string =
+  ## Translates `msgid`, where `ctx` tells apart equal texts with different meanings.
+  translate(domain, ctx, msgid, args)
+
+proc trPlural*(domain, singular, plural: string, count: int,
+               args: varargs[string, `$`]): string =
+  ## Translates the form that fits `count`. Pass the number in `args` as well if it
+  ## should appear in the text.
+  translatePlural(domain, "", singular, plural, count, args)
+
+proc trPluralCtx*(domain, ctx, singular, plural: string, count: int,
+                  args: varargs[string, `$`]): string =
+  ## Like `trPlural`, with a context as in `trCtx`.
+  translatePlural(domain, ctx, singular, plural, count, args)
+
+# -- short forms for the domain `default`; `useDomain` hides them with its own.
+# `tr` and `trx` take the arguments as a list, because `tr("a", "b")` already means
+# domain and text.
+
+proc tr*(msgid: string): string =
+  ## Short form of `tr(domain, msgid)`, also as `tr"text"`.
+  translate("default", "", msgid, [])
+
+proc tr*(msgid: string, args: openArray[string]): string =
+  ## Short form with arguments: `tr("Hello $1", [name])`.
+  translate("default", "", msgid, args)
+
+proc trx*(msgid, ctx: string): string =
+  ## Short form of `trCtx`. Note the order: first the text, then the context.
+  translate("default", ctx, msgid, [])
+
+proc trx*(msgid, ctx: string, args: openArray[string]): string =
+  ## Short form of `trCtx` with arguments.
+  translate("default", ctx, msgid, args)
+
+proc trn*(singular, plural: string, count: int, args: varargs[string, `$`]): string =
+  ## Short form of `trPlural`.
+  translatePlural("default", "", singular, plural, count, args)
+
+proc trnx*(singular, plural: string, count: int, ctx: string,
+           args: varargs[string, `$`]): string =
+  ## Short form of `trPluralCtx`.
+  translatePlural("default", ctx, singular, plural, count, args)
+
+# -- marking texts for later
+
+proc trNoop*(domain, singular, plural: string): NoopPlural =
   ## Marks plural strings for extraction; translate later with `trNooped`.
-  NoopPlural(single: single, plural: plural, domain: domain)
+  NoopPlural(single: singular, plural: plural, domain: domain)
 
-proc trnxNoop*(single, plural, context: string, domain = ""): NoopPlural =
-  ## Like `trNoop`, with a `context` as in `trx`.
-  NoopPlural(single: single, plural: plural, context: context, domain: domain)
+proc trNoop*(singular, plural: string): NoopPlural =
+  ## Without `useDomain`, `trNooped` decides about the domain.
+  NoopPlural(single: singular, plural: plural)
 
-proc trNooped*(noopPlural: NoopPlural, count: int, domain = "default"): string =
-  ## Translates strings marked with `trNoop` or `trnxNoop`. The domain given
-  ## there takes precedence over `domain`.
-  trnx(noopPlural.single, noopPlural.plural, count, noopPlural.context,
-       if noopPlural.domain.len > 0: noopPlural.domain else: domain)
+proc trnxNoop*(domain, singular, plural, ctx: string): NoopPlural =
+  ## Like `trNoop`, with a context.
+  NoopPlural(single: singular, plural: plural, context: ctx, domain: domain)
 
-proc hasTranslation*(text: string, domain = "default", context = ""): bool =
-  ## Whether `text` has a translation in the active locale or its fallbacks.
-  lookup(text, context, domain).catalog != nil
+proc trnxNoop*(singular, plural, ctx: string): NoopPlural =
+  ## Without `useDomain`, `trNooped` decides about the domain.
+  NoopPlural(single: singular, plural: plural, context: ctx)
+
+proc trNooped*(noopPlural: NoopPlural, count: int, args: varargs[string, `$`]): string =
+  ## Translates strings marked with `trNoop` or `trnxNoop`, in the domain given
+  ## there or in `default`.
+  translatePlural(if noopPlural.domain.len > 0: noopPlural.domain else: "default",
+                  noopPlural.context, noopPlural.single, noopPlural.plural, count, args)
+
+proc hasTranslation*(domain, msgid: string, ctx = ""): bool =
+  ## Whether `msgid` has a translation in the active locale or its fallbacks.
+  lookup(msgid, ctx, domain).catalog != nil
+
+proc hasTranslation*(msgid: string): bool =
+  ## Short form of `hasTranslation(domain, msgid)`.
+  hasTranslation("default", msgid)
+
+template useDomain*(domain: static string) =
+  ## Lets the short forms use `domain` from here to the end of the module. Other
+  ## modules are not affected, so a library does not disturb the program.
+  proc tr(msgid: string): string {.used.} = tr(domain, msgid, [])
+  proc tr(msgid: string, args: openArray[string]): string {.used.} =
+    tr(domain, msgid, args)
+  proc trx(msgid, ctx: string): string {.used.} = trCtx(domain, ctx, msgid, [])
+  proc trx(msgid, ctx: string, args: openArray[string]): string {.used.} =
+    trCtx(domain, ctx, msgid, args)
+  proc trn(singular, plural: string, count: int,
+           args: varargs[string, `$`]): string {.used.} =
+    trPlural(domain, singular, plural, count, args)
+  proc trnx(singular, plural: string, count: int, ctx: string,
+            args: varargs[string, `$`]): string {.used.} =
+    trPluralCtx(domain, ctx, singular, plural, count, args)
+  proc trNoop(singular, plural: string): NoopPlural {.used.} =
+    trNoop(domain, singular, plural)
+  proc trnxNoop(singular, plural, ctx: string): NoopPlural {.used.} =
+    trnxNoop(domain, singular, plural, ctx)
+  proc hasTranslation(msgid: string): bool {.used.} = hasTranslation(domain, msgid)

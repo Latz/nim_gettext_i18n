@@ -4,21 +4,27 @@ import std/[os, strutils, tables, algorithm]
 import "$nim"/compiler/[ast, parser, idents, options, lineinfos]
 import ./po
 
-# Parameters of the functions in `i18n.nim`, in the same order. The names of the
-# functions are normalized, see `normalized`.
+# Parameters of the functions in `i18n.nim` up to the last text, in the same
+# order. The names of the functions are normalized, see `normalized`.
 const Signatures = {
-  "tr": @["text", "domain"],
-  "trx": @["text", "context", "domain"],
-  "trn": @["single", "plural", "count", "domain"],
-  "trnx": @["single", "plural", "count", "context", "domain"],
-  "trnoop": @["single", "plural", "domain"],
-  "trnxnoop": @["single", "plural", "context", "domain"]}.toTable
+  "tr": @["domain", "msgid"],
+  "trctx": @["domain", "ctx", "msgid"],
+  "trplural": @["domain", "singular", "plural"],
+  "trpluralctx": @["domain", "ctx", "singular", "plural"],
+  "trx": @["msgid", "ctx"],
+  "trn": @["singular", "plural"],
+  "trnx": @["singular", "plural", "count", "ctx"],
+  "trnoop": @["domain", "singular", "plural"],
+  "trnxnoop": @["domain", "singular", "plural", "ctx"]}.toTable
 
 type Extractor* = object
   ## Collects the strings of one text domain over any number of sources.
   domain*: string   ## only calls for this domain are collected
   entries*: OrderedTable[(bool, string, string), PoEntry]   ## key: has context, context, singular
   warnings*: seq[string]   ## problems with `file:line`, for the user
+  moduleDomain: string     ## from `useDomain` in the current source, or empty
+  domainUnknown: bool      ## `useDomain` was called with something unreadable
+  constants: Table[string, string]   ## string constants of the current source
 
 proc normalized(name: string): string =
   ## Nim ignores case and underscores after the first character.
@@ -72,11 +78,36 @@ proc translatorComment(sourceLines: seq[string], lineNumber: int): string =
     if commentText.startsWith("translators:"): return commentLines.join(" ").strip
     dec lineIndex
 
+proc domainValue(extractor: Extractor, node: PNode, value: var string): bool =
+  ## Like `literal`, but also accepts a string constant of the same source, because
+  ## programs usually keep their domain in one.
+  if literal(node, value): return true
+  let name = normalized(identName(node))
+  if name in extractor.constants:
+    value = extractor.constants[name]
+    return true
+
+proc isShortForm(functionName: string, arguments: seq[PNode]): bool =
+  ## Whether a call of an overloaded function leaves out the domain.
+  for argument in arguments:
+    if argument.kind == nkExprEqExpr and normalized(identName(argument[0])) == "domain":
+      return false
+  case functionName
+  # `tr("text", ["argument"])` or `tr("text", @["argument"])`
+  of "tr":
+    arguments.len < 2 or arguments[1].kind == nkBracket or
+      (arguments[1].kind == nkExprEqExpr and
+       normalized(identName(arguments[1][0])) == "args") or
+      (arguments[1].kind == nkPrefix and identName(arguments[1][0]) == "@")
+  of "trnoop", "trnxnoop": arguments.len < Signatures[functionName].len
+  else: false
+
 proc addCall(extractor: var Extractor, functionName: string, arguments: seq[PNode],
              fileName: string, lineNumber: int, sourceLines: seq[string]) =
   ## Adds one `tr*` call to the entries if it belongs to the wanted domain.
   ## Calls whose texts are not string literals become warnings.
-  let parameterNames = Signatures[functionName]
+  var parameterNames = Signatures[functionName]
+  if isShortForm(functionName, arguments): parameterNames.delete 0
   # Assign the arguments to the parameters, by name or by position.
   var argumentByName: Table[string, PNode]
   for argumentIndex, argument in arguments:
@@ -93,26 +124,37 @@ proc addCall(extractor: var Extractor, functionName: string, arguments: seq[PNod
     if parameterName notin argumentByName or not literal(argumentByName[parameterName], result):
       allLiteral = false
 
-  # The noop functions leave the domain open if none is given, so their texts
-  # belong to whichever domain is being extracted.
-  var domain = if functionName.endsWith("noop"): extractor.domain else: "default"
-  # An explicit domain has to be known now, otherwise the text cannot be
-  # assigned to a `.pot` file.
-  if "domain" in argumentByName:
-    var domainLiteral = ""
-    if not literal(argumentByName["domain"], domainLiteral):
-      extractor.warnings.add location & ": domain is not a string literal"
+  var domain = ""
+  if "domain" in parameterNames:
+    # The domain has to be known now, otherwise the text cannot be assigned to a
+    # `.pot` file.
+    if "domain" notin argumentByName or
+        not extractor.domainValue(argumentByName["domain"], domain):
+      extractor.warnings.add location &
+        ": domain is neither a string literal nor a constant of this file"
       return
-    if domainLiteral.len > 0: domain = domainLiteral
+  # `useDomain` already caused a warning, one for every text would not help.
+  elif extractor.domainUnknown: return
+  elif extractor.moduleDomain.len > 0: domain = extractor.moduleDomain
+  # Here `trNooped` decides later, so the text belongs to whichever domain is being
+  # extracted.
+  elif functionName.endsWith("noop"): domain = extractor.domain
+  else: domain = "default"
   # Texts of other domains go into their own files.
-  if domain != extractor.domain: return
+  if domain != extractor.domain:
+    # Two strings are domain and text, so a list in a variable looks like a text.
+    if functionName == "tr" and arguments.len == 2 and "msgid" in argumentByName and
+        not literal(argumentByName["msgid"], domain):
+      extractor.warnings.add location & ": tr needs string literals; write " &
+        "arguments of the short form as [...]"
+    return
 
   # Fill the entry with the arguments that this function has.
   var entry = PoEntry()
-  entry.singular = text(if "text" in parameterNames: "text" else: "single")
+  entry.singular = text(if "msgid" in parameterNames: "msgid" else: "singular")
   if "plural" in parameterNames: entry.plural = text("plural")
-  if "context" in parameterNames:
-    entry.context = text("context")
+  if "ctx" in parameterNames:
+    entry.context = text("ctx")
     entry.hasContext = entry.context.len > 0
   # Variables have no value before the program runs, so they cannot be
   # extracted.
@@ -158,11 +200,27 @@ proc walk(extractor: var Extractor, node: PNode, fileName: string, sourceLines: 
       arguments = @[node[0]]
   else: discard
 
+  # Remember `const Domain = "app"`, also with an export marker and pragmas.
+  if node.kind == nkConstDef:
+    var value = ""
+    if literal(node[^1], value):
+      var name = node[0]
+      if name.kind == nkPragmaExpr: name = name[0]
+      if name.kind == nkPostfix: name = name[1]
+      extractor.constants[normalized(identName(name))] = value
+
   # `callee` is now the function name in all spellings: `tr(x)`, `tr"x"`,
   # `i18n.tr(x)`, `x.tr()` and `x.tr`.
   if callee != nil:
     let functionName = normalized(identName(callee))
-    if functionName in Signatures:
+    if functionName == "usedomain" and arguments.len == 1:
+      extractor.moduleDomain = ""
+      extractor.domainUnknown =
+        not extractor.domainValue(arguments[0], extractor.moduleDomain)
+      if extractor.domainUnknown:
+        extractor.warnings.add fileName & ":" & $node.info.line & ": useDomain needs " &
+          "a string literal or a constant of this file; short forms are missing"
+    elif functionName in Signatures:
       extractor.addCall(functionName, arguments, fileName, int(node.info.line), sourceLines)
 
   # These kinds are leaves without children.
@@ -176,6 +234,10 @@ proc walk(extractor: var Extractor, node: PNode, fileName: string, sourceLines: 
 proc extractSource*(extractor: var Extractor, source, fileName: string) =
   ## Adds all translatable strings of one Nim source. `fileName` is only used
   ## for references and warnings.
+  # `useDomain` and constants count only for their own module.
+  extractor.moduleDomain = ""
+  extractor.domainUnknown = false
+  extractor.constants.clear()
   # Collect errors instead of printing them, and go on with the next file.
   var parseErrors: seq[string]
   # Only the parser of the compiler runs. The source is neither checked nor

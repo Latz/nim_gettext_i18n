@@ -52,15 +52,15 @@ test "translate, context, plural":
   check translationHeaders()["Plural-Forms"] == "nplurals=2; plural=n != 1;"
 
 test "domains":
-  check tr("Cart", "shop") == "Warenkorb"
+  check tr("shop", "Cart") == "Warenkorb"
   # A damaged file and an unknown domain behave like missing translations.
-  check tr("Cart", "broken") == "Cart"
-  check tr("Cart", "nowhere") == "Cart"
+  check tr("broken", "Cart") == "Cart"
+  check tr("nowhere", "Cart") == "Cart"
   check isTextDomainLoaded("shop")
   check unloadTextDomain("shop")
-  check tr("Cart", "shop") == "Cart"       # stays unloaded
+  check tr("shop", "Cart") == "Cart"       # stays unloaded
   registerTextDomain "shop", directory
-  check tr("Cart", "shop") == "Warenkorb"
+  check tr("shop", "Cart") == "Warenkorb"
 
 test "several files: first one wins":
   # `extra.mo` contains "Hello" as well, but comes second.
@@ -73,19 +73,19 @@ test "registered file is loaded despite an earlier loadTextDomain":
   mofile "early-de_DE.mo", "msgid \"Hello\"\nmsgstr \"Servus\"\n"
   registerTextDomain "early", directory
   check loadTextDomain("early", directory / "extra.mo")
-  check tr("Hello", "early") == "Servus"
-  check tr("Bye", "early") == "Tschuess"
+  check tr("early", "Hello") == "Servus"
+  check tr("early", "Bye") == "Tschuess"
   # registering afterwards works as well
   check loadTextDomain("late", directory / "extra.mo")
-  check tr("Hello", "late") == "Moin"
+  check tr("late", "Hello") == "Moin"
   # The registered file takes precedence even though it comes later.
   mofile "late-de_DE.mo", "msgid \"Hello\"\nmsgstr \"Gruezi\"\n"
   registerTextDomain "late", directory
-  check tr("Hello", "late") == "Gruezi"
+  check tr("late", "Hello") == "Gruezi"
 
 test "reloadable domains come back":
   check unloadTextDomain("early", reloadable = true)
-  check tr("Hello", "early") == "Servus"
+  check tr("early", "Hello") == "Servus"
 
 test "lower-case header names":
   writeFile(directory / "lower.mo", compilePo(
@@ -93,10 +93,10 @@ test "lower-case header names":
     "msgid \"a\"\nmsgid_plural \"b\"\nmsgstr[0] \"A\"\nmsgstr[1] \"B\"\n"))
   check loadTextDomain("lower", directory / "lower.mo")
   # With the English rule this would be "B".
-  check trn("a", "b", 0, "lower") == "A"
+  check trPlural("lower", "a", "b", 0) == "A"
 
 test "damaged files are reported, missing ones are not":
-  check tr("x", "broken") == "x"
+  check tr("broken", "x") == "x"
   check not loadTextDomain("default", directory / "missing.mo")
   check loadErrors().len == 1
   check "magic" in loadErrors()[directory / "broken-de_DE.mo"]
@@ -120,23 +120,23 @@ test "fallback within the same language":
   registerTextDomain "region", directory
   setLocale "de_AT"
   # The best locale wins, the language without region fills the gaps.
-  check tr("Hello", "region") == "Servus"
-  check tr("Bye", "region") == "Tschuess"
-  check tr("Only here", "region") == "Only here"
+  check tr("region", "Hello") == "Servus"
+  check tr("region", "Bye") == "Tschuess"
+  check tr("region", "Only here") == "Only here"
   setFallbackLocales "de_DE", "fr_FR"
-  check tr("Only here", "region") == "Nur hier"
+  check tr("region", "Only here") == "Nur hier"
   check isTextDomainLoaded("region")
   # Additions such as the formal address are dropped step by step.
   setLocale "de_DE_formal"
-  check tr("Only here", "region") == "Nur hier"
-  check tr("Bye", "region") == "Tschuess"
+  check tr("region", "Only here") == "Nur hier"
+  check tr("region", "Bye") == "Tschuess"
   # Another language never gets German, not even English without its own file.
   for locale in ["en_US", "fr_FR", "den"]:
     setLocale locale
-    check tr("Bye", "region") == "Bye"
+    check tr("region", "Bye") == "Bye"
   setFallbackLocales()
   setLocale "de_CH"
-  check tr("Only here", "region") == "Only here"
+  check tr("region", "Only here") == "Only here"
   setLocale "de_DE"
 
 test "locale names are harmless and detected":

@@ -19,6 +19,26 @@ const
   OperatorsByPrecedence = [@["||"], @["&&"], @["==", "!="], @["<=", ">=", "<", ">"],
                            @["+", "-"], @["*", "/", "%"]]
 
+  # Rules for catalogs without a usable header, with the forms in the order of
+  # the GNU gettext manual, or of CLDR for languages that the manual does not list. A
+  # locale with region comes before its language. Everything else is English.
+  RulesByLanguage = {
+    "ja ko zh vi th id ms lo my": "0",
+    "fr pt_BR": "n > 1",
+    "ru uk be sr hr bs": "n%10==1 && n%100!=11 ? 0 : " &
+      "n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2",
+    "pl": "n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2",
+    "cs sk": "n==1 ? 0 : n>=2 && n<=4 ? 1 : 2",
+    "lt": "n%10==1 && n%100!=11 ? 0 : n%10>=2 && (n%100<10 || n%100>=20) ? 1 : 2",
+    "lv": "n%10==1 && n%100!=11 ? 0 : n != 0 ? 1 : 2",
+    "ro": "n==1 ? 0 : n==0 || (n%100 > 0 && n%100 < 20) ? 1 : 2",
+    "sl": "n%100==1 ? 0 : n%100==2 ? 1 : n%100==3 || n%100==4 ? 2 : 3",
+    "ga": "n==1 ? 0 : n==2 ? 1 : 2",
+    "gd": "n==1 || n==11 ? 0 : n==2 || n==12 ? 1 : n>2 && n<20 ? 2 : 3",
+    "ar": "n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : " &
+      "n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5",
+    "is mk": "n%10!=1 || n%100==11"}
+
 # State while one expression is being parsed.
 type Parser = object
   source: string   ## the expression to parse
@@ -141,19 +161,27 @@ proc parsePluralExpression*(expression: string): PluralRule =
   # Leftover input means that the expression was only understood in part.
   if parser.position != parser.source.len: raise newException(ValueError, "trailing input")
 
-proc pluralRule*(header: string): PluralRule =
+proc expressionFor(locale: string): string =
+  ## Plural expression for `locale`, or the English one for unknown languages.
+  # `pt_BR_formal`, then `pt_BR`, then `pt`.
+  var shortened = locale.replace('-', '_')
+  while shortened.len > 0:
+    for (languages, expression) in RulesByLanguage:
+      if shortened in languages.split(' '): return expression
+    shortened = shortened[0 ..< max(shortened.rfind('_'), 0)]
+  "n != 1"
+
+proc pluralRule*(header: string, locale = ""): PluralRule =
   ## Rule for a whole header value (`nplurals=2; plural=n != 1;`).
-  ## Falls back to the English rule if the header is missing or broken.
+  ## If the header is missing or broken, the language of `locale` decides. The header
+  ## comes first, because the order of the forms in the file follows it.
   # Skip `nplurals=...;`: an index that is too high is handled when translating.
   let headerParts = header.split(';', maxsplit = 1)
   # `plural=n != 1` contains more than one `=`, so split only at the first.
   let assignment = headerParts[^1].split('=', maxsplit = 1)
   if assignment.len == 2 and assignment[0].strip == "plural":
     try:
-      # A broken expression is not fatal: the text is still usable with the
-      # English rule.
       return parsePluralExpression(assignment[1])
     except ValueError:
       discard
-  # English: form 0 for exactly one, form 1 for everything else.
-  result = proc (count: int): int = ord(count != 1)
+  parsePluralExpression(expressionFor(locale))
