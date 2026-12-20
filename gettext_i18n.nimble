@@ -1,4 +1,4 @@
-version       = "0.5.0"
+version       = "0.6.0"
 author        = "latz"
 description   = "gettext-style i18n modelled on WordPress l10n"
 license       = "MIT"
