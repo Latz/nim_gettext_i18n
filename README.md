@@ -51,8 +51,8 @@ the library in a project, add it to your `.nimble` file:
 requires "https://github.com/Latz/nim_gettext_i18n >= 0.5.0"
 ```
 
-Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows by hand with 2.2.8
-and 2.4.4. macOS is untested.
+Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows with 2.2.8 and
+2.4.4. macOS is untested.
 
 ## Quick start
 
