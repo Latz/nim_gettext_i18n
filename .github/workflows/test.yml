@@ -71,7 +71,8 @@ jobs:
           archive="nim-${NIM_VERSION}_x64.zip"
           curl -fsSL --retry 3 -o "$archive" "https://nim-lang.org/download/$archive"
           echo "$NIM_SHA256  $archive" | sha256sum --check
-          unzip -q "$archive"
+          # Git Bash has no unzip, and its own tar cannot read zip files.
+          "$SYSTEMROOT/System32/tar.exe" -xf "$archive"
           echo "$RUNNER_TEMP\\nim-$NIM_VERSION\\bin" >> "$GITHUB_PATH"
       - name: Run the tests
         run: nimble test
