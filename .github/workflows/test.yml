@@ -43,3 +43,40 @@ jobs:
           nimble build
           ./i18n_tool makepot src/gettext_i18n library.pot
           grep -q 'msgid "January"' library.pot
+
+  windows:
+    name: windows, Nim ${{ matrix.nim }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nim: 2.2.8
+            sha256: 11fe2415a64a791b899cc78e2eeacdde93b5f122f2fabc447db36d38002bfb8c
+          - nim: 2.4.4
+            sha256: 72e44ea4d7e8f93211aa5e4e3f339eda1404f0d557691cf1934aac89e99909ea
+    defaults:
+      run:
+        shell: bash
+    env:
+      NIM_VERSION: ${{ matrix.nim }}
+      NIM_SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+      # The C compiler is part of the runner.
+      - name: Install Nim
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="nim-${NIM_VERSION}_x64.zip"
+          curl -fsSL --retry 3 -o "$archive" "https://nim-lang.org/download/$archive"
+          echo "$NIM_SHA256  $archive" | sha256sum --check
+          unzip -q "$archive"
+          echo "$RUNNER_TEMP\\nim-$NIM_VERSION\\bin" >> "$GITHUB_PATH"
+      - name: Run the tests
+        run: nimble test
+      - name: Build the tool and extract the strings of the library
+        run: |
+          nimble build
+          ./i18n_tool makepot src/gettext_i18n library.pot
+          grep -q 'msgid "January"' library.pot

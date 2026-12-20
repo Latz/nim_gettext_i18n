@@ -154,3 +154,80 @@ test "damaged files raise ValueError":
   var damagedFile = intactFile
   for byteIndex in 28 .. 31: damagedFile[byteIndex] = '\xff'   # length of the first string
   expect ValueError: discard parseMo(damagedFile)
+
+const Header = "msgid \"\"\nmsgstr \"Language: de\\n\"\n\n"
+
+proc merged(po, pot: string): seq[PoEntry] =
+  ## Entries after the header, including the obsolete ones.
+  let output = mergePo(Header & po, Header & pot)
+  # Merging again must not change anything.
+  check mergePo(output, Header & pot) == output
+  parsePo(output, keepObsolete = true)[1 .. ^1]
+
+test "merge keeps translations and takes the places from the template":
+  check merged("# mine\n#. old\n#: a.nim:1\n#, c-format\nmsgid \"a\"\nmsgstr \"A\"\n",
+               "msgid \"new\"\nmsgstr \"\"\n\n#. hint\n#: b.nim:2\nmsgid \"a\"\nmsgstr \"\"\n") == @[
+    PoEntry(singular: "new", translations: @[""]),
+    PoEntry(comments: @["mine"], extractedComments: @["hint"], references: @["b.nim:2"],
+            flags: @["c-format"], singular: "a", translations: @["A"])]
+  # The same text with a context is another message.
+  check merged("msgid \"a\"\nmsgstr \"A\"\n",
+               "msgctxt \"c\"\nmsgid \"a\"\nmsgstr \"\"\n")[0].translations == @[""]
+
+test "merge keeps removed translations as obsolete and revives them":
+  const Old = "# mine\n#: a.nim:1\n#, fuzzy\nmsgctxt \"c\"\nmsgid \"one\\ntwo\"\n" &
+    "msgid_plural \"many\\nlines\"\nmsgstr[0] \"eins\\nzwei\"\nmsgstr[1] \"viele\"\n\n" &
+    "msgid \"empty\"\nmsgstr \"\"\n"
+  const Other = "msgid \"b\"\nmsgstr \"\"\n"
+  let entries = merged(Old, Other)
+  # The untranslated message is gone.
+  check entries.len == 2
+  check entries[1] == PoEntry(comments: @["mine"], flags: @["fuzzy"], hasContext: true,
+    context: "c", singular: "one\ntwo", plural: "many\nlines",
+    translations: @["eins\nzwei", "viele"], obsolete: true)
+  let output = mergePo(Header & Old, Header & Other)
+  # Compiling still ignores it, as does parsing by default.
+  check parsePo(output).len == 2
+  check parseMo(compilePo(output)).entries.len == parseMo(compilePo(Header)).entries.len
+  let revived = parsePo(mergePo(output, Header & Old), keepObsolete = true)
+  check revived[1].translations == @["eins\nzwei", "viele"]
+  check not revived[1].obsolete
+
+test "merge prefers the active entry over an obsolete one":
+  let entries = merged("msgid \"a\"\nmsgstr \"A\"\n\n#~| msgid \"x\"\n#~ msgid \"a\"\n#~ msgstr \"old\"\n",
+                       "msgid \"a\"\nmsgstr \"\"\n")
+  check entries[0].translations == @["A"]
+  check entries[1].translations == @["old"] and entries[1].obsolete
+
+test "merge marks messages with another plural as fuzzy":
+  const Single = "msgid \"a\"\nmsgstr \"A\"\n"
+  const Plural = "msgid \"a\"\nmsgid_plural \"as\"\nmsgstr[0] \"A\"\nmsgstr[1] \"As\"\n"
+  let added = merged(Single, Plural)[0]
+  check added.flags == @["fuzzy"] and added.translations == @["A", ""]
+  let changed = merged(Plural, Plural.replace("\"as\"", "\"all\""))[0]
+  check changed.flags == @["fuzzy"] and changed.translations == @["A", "As"]
+  let removed = merged(Plural, Single)[0]
+  check removed.flags == @["fuzzy"] and removed.translations == @["A"]
+  # Nothing to check without a translation.
+  check merged(Single.replace("\"A\"", "\"\""), Plural)[0].flags.len == 0
+
+test "merge keeps the header of the translation":
+  const Template = "#, fuzzy\nmsgid \"\"\nmsgstr \"Language: xx\\n\"\n"
+  check parsePo(mergePo(Header, Template)) == parsePo(Header)
+  check parsePo(mergePo(Header, "")) == parsePo(Header)
+  check parsePo(mergePo("", Template)) == parsePo(Template)
+
+test "merging files leaves the translation alone on errors":
+  let directory = getTempDir() / "nim_i18n_merge_test"
+  createDir directory
+  let poPath = directory / "a.po"
+  let potPath = directory / "a.pot"
+  const Translation = Header & "msgid \"a\"\nmsgstr \"A\"\n"
+  writeFile(poPath, Translation)
+  writeFile(potPath, "msgid \"a\"\n")
+  expect PoError: mergePoFile(poPath, potPath)
+  check readFile(poPath) == Translation
+  writeFile(potPath, Header & "msgid \"a\"\nmsgstr \"\"\n")
+  mergePoFile(poPath, potPath)
+  check readFile(poPath) == mergePo(Translation, readFile(potPath))
+  check not fileExists(poPath & ".tmp")
