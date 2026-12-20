@@ -1,10 +1,12 @@
 ## Command line tool for translators and build scripts: `makepot` collects the
-## strings of a source directory, `compile` turns a `.po` file into a `.mo` file.
+## strings of a source directory, `merge` updates a `.po` file with them, `compile` turns
+## it into a `.mo` file.
 import std/[os, strutils, tables]
 import gettext_i18n/[po, extract]
 
 const Usage = """
 i18n_tool makepot <source dir> <out.pot> [--domain=name]
+i18n_tool merge <lang.po> <new.pot>
 i18n_tool compile <in.po> [out.mo]"""
 
 proc main(): int =
@@ -28,6 +30,10 @@ proc main(): int =
     for warning in extractor.warnings: stderr.writeLine "warning: " & warning
     writeFile(arguments[2], extractor.toPot)
     echo $extractor.entries.len & " strings -> " & arguments[2]
+  # merge <lang.po> <new.pot>
+  elif arguments.len == 3 and arguments[0] == "merge":
+    mergePoFile(arguments[1], arguments[2])
+    echo "-> " & arguments[1]
   # compile <in.po> [out.mo], by default next to the source
   elif arguments.len in 2 .. 3 and arguments[0] == "compile":
     let targetPath = if arguments.len == 3: arguments[2] else: arguments[1].changeFileExt("mo")

@@ -51,8 +51,8 @@ the library in a project, add it to your `.nimble` file:
 requires "https://github.com/Latz/nim_gettext_i18n >= 0.5.0"
 ```
 
-Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows by hand with 2.2.8
-and 2.4.4. macOS is untested.
+Linux is tested automatically with Nim 2.0.0, 2.2.8 and 2.4.4, Windows with 2.2.8 and
+2.4.4. macOS is untested.
 
 ## Quick start
 
@@ -483,6 +483,7 @@ The memory managers `orc` (the default), `arc` and `atomicArc` work, `refc` does
 
 ```
 i18n_tool makepot <source dir> <out.pot> [--domain=name]
+i18n_tool merge <lang.po> <new.pot>
 i18n_tool compile <in.po> [out.mo]
 ```
 
@@ -504,8 +505,27 @@ It finds every way to write a call, such as `tr"x"`, `"x".tr` and `gettext_i18n.
 **Read the warnings.** They name calls without string literals and files that could not be
 parsed. These texts are missing in the template.
 
-When your texts have changed, run it again and update the translations from the new
-template: with *Translation → Update from POT file* in Poedit, or with `msgmerge`.
+When your texts have changed, run it again and update the translations with
+[merge](#merge).
+
+### merge
+
+Updates a `.po` file with the texts of a new template, and keeps the translations:
+
+```
+i18n_tool merge lang/app-de_DE.po lang/app.pot
+```
+
+- New texts are added without a translation.
+- Translations of removed texts stay at the end of the file, marked with `#~`. They are used
+  again when the text comes back.
+- If a plural was added, changed or removed, the entry becomes fuzzy. Check it and remove the
+  mark, otherwise `compile` leaves it out.
+
+A changed text counts as a new one; similar texts are not matched. If you want that, use
+*Translation → Update from POT file* in Poedit, or `msgmerge`. New plural entries always get
+two empty forms, so add the others if the language has more. Previous texts (`#|`) are
+dropped, and long lines are wrapped differently than in Poedit.
 
 ### compile
 
@@ -603,7 +623,7 @@ echo loadErrors()                         # damaged files with the reason
 ### For build scripts
 
 `i18n_tool` consists of these modules, and you can use them too: `gettext_i18n/extract` collects
-texts from Nim sources, `gettext_i18n/po` reads, writes, compiles and checks `.po` files, `gettext_i18n/mo`
+texts from Nim sources, `gettext_i18n/po` reads, writes, merges, compiles and checks `.po` files, `gettext_i18n/mo`
 reads and writes `.mo` files, and `gettext_i18n/plural` evaluates plural rules. `gettext_i18n/extract` needs
 the sources of the Nim compiler, which are part of the official downloads.
 
@@ -645,7 +665,7 @@ nimble test      # run all tests
 nimble build     # build i18n_tool
 ```
 
-GitHub Actions runs the tests on Linux for every push and pull request, see
+GitHub Actions runs the tests on Linux and Windows for every push and pull request, see
 [test.yml](.github/workflows/test.yml).
 
 ## License

@@ -1,4 +1,4 @@
-## `.po` / `.pot` parsing, writing and compiling.
+## `.po` / `.pot` parsing, writing, merging and compiling.
 ##
 ## An entry looks like this; everything except `msgid` and `msgstr` is optional:
 ##
@@ -26,6 +26,7 @@ type
     hasContext*: bool   ## tells an empty context from a missing one
     context*, singular*, plural*: string
     translations*: seq[string]        ## one item, or one per plural form
+    obsolete*: bool     ## `#~`: the text no longer exists in the source
 
   PoError* = object of ValueError
     ## Raised for invalid `.po` source.
@@ -62,8 +63,9 @@ proc unquote(quotedText: string, lineNumber: int): string =
     else: result.add "\\" & quotedText[position]
     inc position
 
-proc parsePo*(text: string): seq[PoEntry] =
+proc parsePo*(text: string, keepObsolete = false): seq[PoEntry] =
   ## Parses `.po` or `.pot` source; the header is the entry without `singular`.
+  ## Obsolete entries (`#~`) are left out unless `keepObsolete`.
   ## Raises `PoError` on syntax errors and on duplicate or incomplete entries.
   var
     # the entry that is being read
@@ -85,7 +87,9 @@ proc parsePo*(text: string): seq[PoEntry] =
     if hasSingular:
       # The entry must be complete and must not exist already.
       if entry.translations.len == 0: fail singularLine, "msgid without msgstr"
-      if seenKeys.containsOrIncl((entry.hasContext, entry.context, entry.singular)):
+      # Obsolete entries may repeat a text, they are only kept for later.
+      if not entry.obsolete and
+          seenKeys.containsOrIncl((entry.hasContext, entry.context, entry.singular)):
         fail singularLine, "duplicate msgid"
       # Store it and begin with an empty one.
       result.add entry
@@ -99,7 +103,11 @@ proc parsePo*(text: string): seq[PoEntry] =
   source.removePrefix("\xEF\xBB\xBF")
   for rawLine in source.splitLines:
     inc lineNumber
-    let line = rawLine.strip
+    var line = rawLine.strip
+    # Without the marker an obsolete line looks like any other. `#~|` holds a previous
+    # msgid, which is not needed.
+    let isObsolete = keepObsolete and line.startsWith("#~") and not line.startsWith("#~|")
+    if isObsolete: line = line[2 .. ^1].strip
     if line.len == 0:
       # A blank line ends an entry only if it is complete.
       if entry.translations.len > 0: flush()
@@ -129,7 +137,9 @@ proc parsePo*(text: string): seq[PoEntry] =
       let keyword = lineParts[0]
       let value = unquote(lineParts[1], lineNumber)
       # These start a new entry, even without a blank line before them.
-      if keyword in ["msgctxt", "msgid"] and hasSingular: flush()
+      if keyword in ["msgctxt", "msgid"]:
+        if hasSingular: flush()
+        entry.obsolete = isObsolete
       # Store the value and remember where following lines have to be appended.
       if keyword == "msgctxt":
         entry.hasContext = true
@@ -194,16 +204,20 @@ proc writePo*(entries: openArray[PoEntry]): string =
     for reference in entry.references: result.add "#: " & reference & "\n"
     if entry.flags.len > 0: result.add "#, " & entry.flags.join(", ") & "\n"
     # Then context, text and translations.
-    if entry.hasContext: result.add field("msgctxt", entry.context)
-    result.add field("msgid", entry.singular)
+    var message = ""
+    if entry.hasContext: message.add field("msgctxt", entry.context)
+    message.add field("msgid", entry.singular)
     if entry.plural.len > 0:
-      result.add field("msgid_plural", entry.plural)
+      message.add field("msgid_plural", entry.plural)
       # Show at least two forms, so that a template is ready to fill in.
       for formIndex in 0 ..< max(entry.translations.len, 2):
-        result.add field("msgstr[" & $formIndex & "]",
+        message.add field("msgstr[" & $formIndex & "]",
           if formIndex < entry.translations.len: entry.translations[formIndex] else: "")
     else:
-      result.add field("msgstr", if entry.translations.len > 0: entry.translations[0] else: "")
+      message.add field("msgstr", if entry.translations.len > 0: entry.translations[0] else: "")
+    # Every line needs the marker; the newline at the end does not start another one.
+    if entry.obsolete: message = message[0 .. ^2].indent(1, "#~ ") & "\n"
+    result.add message
 
 proc isHeader(entry: PoEntry): bool =
   ## The header is the translation of the empty text.
@@ -212,6 +226,54 @@ proc isHeader(entry: PoEntry): bool =
 proc isUsable(entry: PoEntry): bool =
   ## Whether the translation goes into the `.mo` file: neither fuzzy nor empty.
   "fuzzy" notin entry.flags and entry.translations.anyIt(it.len > 0)
+
+proc mergePo*(poText, potText: string): string =
+  ## Returns the translations of `poText` for the texts of the template `potText`.
+  ## Translations whose text is gone are kept as obsolete entries at the end, and
+  ## are used again when the text comes back.
+  let oldEntries = parsePo(poText, keepObsolete = true)
+  # Active entries first, so that they win over obsolete ones with the same text.
+  var indexByKey: Table[(bool, string, string), int]
+  for wantObsolete in [false, true]:
+    for entryIndex, entry in oldEntries:
+      if entry.obsolete == wantObsolete:
+        discard indexByKey.hasKeyOrPut((entry.hasContext, entry.context, entry.singular), entryIndex)
+
+  var used: HashSet[int]
+  var merged: seq[PoEntry]
+  for templateEntry in parsePo(potText):
+    var entry = templateEntry
+    let oldIndex = indexByKey.getOrDefault((entry.hasContext, entry.context, entry.singular), -1)
+    if oldIndex >= 0:
+      used.incl oldIndex
+      let old = oldEntries[oldIndex]
+      entry.comments = old.comments
+      # The translation decides whether it is fuzzy, not the template.
+      entry.flags = old.flags
+      for flag in templateEntry.flags:
+        if flag != "fuzzy" and flag notin entry.flags: entry.flags.add flag
+      entry.translations = old.translations
+      if entry.plural != old.plural:
+        if entry.plural.len == 0: entry.translations.setLen 1
+        # Somebody has to check whether the translation still fits.
+        if entry.translations.anyIt(it.len > 0) and "fuzzy" notin entry.flags:
+          entry.flags.insert("fuzzy", 0)
+    merged.add entry
+
+  var obsoleteEntries: seq[PoEntry]
+  for entryIndex, old in oldEntries:
+    if entryIndex in used: continue
+    if old.isHeader and not old.obsolete:
+      # A template without header must not remove the plural rule.
+      merged.insert(old, 0)
+    elif old.translations.anyIt(it.len > 0):
+      var entry = old
+      entry.obsolete = true
+      # These describe a place in the source that no longer exists.
+      entry.references = @[]
+      entry.extractedComments = @[]
+      obsoleteEntries.add entry
+  writePo(merged & obsoleteEntries)
 
 proc compilePo*(text: string): string =
   ## `.po` source to `.mo` bytes. Fuzzy and untranslated entries are left out.
@@ -347,3 +409,12 @@ proc compilePoFile*(sourcePath, targetPath: string) =
     raise newException(PoError, "output would overwrite the input: " & sourcePath)
   # The source is compiled completely before the target is opened.
   writeFile(targetPath, compilePo(readFile(sourcePath)))
+
+proc mergePoFile*(poPath, potPath: string) =
+  ## Updates the `.po` file `poPath` with the texts of the template `potPath`, see
+  ## `mergePo`. Raises `PoError` on errors in one of them; `poPath` is untouched then.
+  let merged = mergePo(readFile(poPath), readFile(potPath))
+  # The file is the work of a translator, so never leave it half written.
+  let temporaryPath = poPath & ".tmp"
+  writeFile(temporaryPath, merged)
+  moveFile(temporaryPath, poPath)
