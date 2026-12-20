@@ -668,6 +668,8 @@ nimble build     # build i18n_tool
 GitHub Actions runs the tests on Linux and Windows for every push and pull request, see
 [test.yml](.github/workflows/test.yml).
 
+Questions and security reports: nim@elektroelch.de
+
 ## License
 
 [MIT](LICENSE)
